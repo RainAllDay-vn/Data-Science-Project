@@ -6,11 +6,18 @@ import logging
 import os
 from typing import Optional
 
-from collect.helpers.utils import (
-    extract_patches,
-    extract_problem_statement_and_hints,
-    Repo,
-)
+try:
+    from .utils import (
+        extract_patches,
+        extract_problem_statement_and_hints,
+        Repo,
+    )
+except ImportError:  # running as a standalone script
+    from utils import (
+        extract_patches,
+        extract_problem_statement_and_hints,
+        Repo,
+    )
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"

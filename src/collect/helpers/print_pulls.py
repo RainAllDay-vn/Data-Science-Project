@@ -11,7 +11,10 @@ import os
 
 from datetime import datetime
 from fastcore.xtras import obj2dict
-from collect.helpers.utils import Repo
+try:
+    from .utils import Repo
+except ImportError:  # running as a standalone script
+    from utils import Repo
 from typing import Optional
 
 logging.basicConfig(

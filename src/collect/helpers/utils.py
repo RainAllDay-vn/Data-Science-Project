@@ -7,9 +7,11 @@ import requests
 import time
 
 from bs4 import BeautifulSoup
-from ghapi.core import GhApi
-from fastcore.net import HTTP404NotFoundError, HTTP403ForbiddenError
-from typing import Callable, Iterator, Optional
+try:
+    from .api_client import GitHubClient
+except ImportError:  # running as a standalone script
+    from api_client import GitHubClient
+from typing import Iterator, Optional
 from unidiff import PatchSet
 
 logging.basicConfig(
@@ -27,7 +29,7 @@ PR_KEYWORDS = {
 class Repo:
     def __init__(self, owner: str, name: str, token: Optional[str] = None):
         """
-        Init to retrieve target repository and create ghapi tool
+        Init to retrieve target repository and create GitHub API client
 
         Args:
             owner (str): owner of target repository
@@ -37,36 +39,8 @@ class Repo:
         self.owner = owner
         self.name = name
         self.token = token
-        self.api = GhApi(token=token)
-        self.repo = self.call_api(self.api.repos.get, owner=owner, repo=name)
-
-    def call_api(self, func: Callable, **kwargs) -> dict|None:
-        """
-        API call wrapper with rate limit handling (checks every 5 minutes if rate limit is reset)
-
-        Args:
-            func (callable): API function to call
-            **kwargs: keyword arguments to pass to API function
-        Return:
-            values (dict): response object of `func`
-        """
-        while True:
-            try:
-                values = func(**kwargs)
-                return values
-            except HTTP403ForbiddenError as e:
-                while True:
-                    rl = self.api.rate_limit.get()
-                    logger.info(
-                        f"[{self.owner}/{self.name}] Rate limit exceeded for token {self.token[:10]}, "
-                        f"waiting for 5 minutes, remaining calls: {rl.resources.core.remaining}"
-                    )
-                    if rl.resources.core.remaining > 0:
-                        break
-                    time.sleep(60 * 5)
-            except HTTP404NotFoundError as e:
-                logger.info(f"[{self.owner}/{self.name}] Resource not found {kwargs}")
-                return None
+        self.client = GitHubClient(token=token)
+        self.repo = self.client.get_repo(owner, name)
 
     def extract_resolved_issues(self, pull: dict) -> list[str]:
         """
@@ -84,8 +58,8 @@ class Repo:
         # Construct text to search over for issue numbers from PR body and commit messages
         text = pull.title if pull.title else ""
         text += "\n" + (pull.body if pull.body else "")
-        commits = self.get_all_loop(
-            self.api.pulls.list_commits, pull_number=pull.number, quiet=True
+        commits = self.client.list_pull_commits(
+            self.owner, self.name, pull.number, quiet=True
         )
         commit_messages = [commit.commit.message for commit in commits]
         commit_text = "\n".join(commit_messages) if commit_messages else ""
@@ -100,75 +74,6 @@ class Repo:
                 if word.lower() in PR_KEYWORDS:
                     resolved_issues.append(issue_num)
         return resolved_issues
-
-    def get_all_loop(
-        self,
-        func: Callable,
-        per_page: int = 100,
-        num_pages: Optional[int] = None,
-        quiet: bool = False,
-        **kwargs,
-    ) -> Iterator:
-        """
-        Return all values from a paginated API endpoint.
-        
-        Args:
-            func (callable): API function to call
-            per_page (int): number of values to return per page
-            num_pages (int): number of pages to return
-            quiet (bool): whether to print progress
-            **kwargs: keyword arguments to pass to API function
-        """
-        page = 1
-        args = {
-            "owner": self.owner,
-            "repo": self.name,
-            "per_page": per_page,
-            **kwargs,
-        }
-        while True:
-            try:
-                # Get values from API call
-                values = func(**args, page=page)
-                yield from values
-                if len(values) == 0:
-                    break
-                if not quiet:
-                    rl = self.api.rate_limit.get()
-                    logger.info(
-                        f"[{self.owner}/{self.name}] Processed page {page} ({per_page} values per page). "
-                        f"Remaining calls: {rl.resources.core.remaining}"
-                    )
-                if num_pages is not None and page >= num_pages:
-                    break
-                page += 1
-            except HTTP403ForbiddenError as e:
-                # Rate limit handling
-                logger.error(
-                    f"[{self.owner}/{self.name}] Error processing page {page} "
-                    f"w/ token {self.token[:10]} - {e}"
-                )
-                while True:
-                    rl = self.api.rate_limit.get()
-                    if rl.resources.core.remaining > 0:
-                        break
-                    logger.info(
-                        f"[{self.owner}/{self.name}] Waiting for rate limit reset "
-                        f"for token {self.token[:10]}, checking again in 5 minutes"
-                    )
-                    time.sleep(60 * 5)
-            except Exception as e:
-                logger.error(
-                    f"[{self.owner}/{self.name}] Error processing page {page} "
-                    f"w/ token {self.token[:10]} - {e}"
-                )
-                values = []
-                yield from values
-                break
-        if not quiet:
-            logger.info(
-                f"[{self.owner}/{self.name}] Processed {(page-1)*per_page + len(values)} values"
-            )
 
     def get_all_issues(
         self,
@@ -186,20 +91,20 @@ class Repo:
             per_page (int): number of issues to return per page
             num_pages (int): number of pages to return
             direction (str): direction to sort issues
-            sort (str): field to sort issues by
+            sort (str): field to sort issues
             state (str): state of issues to look for
             quiet (bool): whether to print progress
         """
-        issues = self.get_all_loop(
-            self.api.issues.list_for_repo,
-            num_pages=num_pages,
+        return self.client.list_issues(
+            self.owner,
+            self.name,
             per_page=per_page,
+            num_pages=num_pages,
             direction=direction,
             sort=sort,
             state=state,
             quiet=quiet,
         )
-        return issues
 
     def get_all_pulls(
         self,
@@ -217,20 +122,20 @@ class Repo:
             per_page (int): number of PRs to return per page
             num_pages (int): number of pages to return
             direction (str): direction to sort PRs
-            sort (str): field to sort PRs by
+            sort (str): field to sort PRs
             state (str): state of PRs to look for
             quiet (bool): whether to print progress
         """
-        pulls = self.get_all_loop(
-            self.api.pulls.list,
+        return self.client.list_pulls(
+            self.owner,
+            self.name,
+            per_page=per_page,
             num_pages=num_pages,
             direction=direction,
-            per_page=per_page,
             sort=sort,
             state=state,
             quiet=quiet,
         )
-        return pulls
 
 
 def extract_problem_statement_and_hints(pull: dict, repo: Repo) -> tuple[str, str]:
@@ -249,12 +154,7 @@ def extract_problem_statement_and_hints(pull: dict, repo: Repo) -> tuple[str, st
     text = ""
     all_hint_texts = list()
     for issue_number in pull["resolved_issues"]:
-        issue = repo.call_api(
-            repo.api.issues.get,
-            owner=repo.owner,
-            repo=repo.name,
-            issue_number=issue_number,
-        )
+        issue = repo.client.get_issue(repo.owner, repo.name, issue_number)
         if issue is None:
             continue
         title = issue.title if issue.title else ""
@@ -279,8 +179,8 @@ def _extract_hints(pull: dict, repo: Repo, issue_number: int) -> list[str]:
         hints (list): list of hints
     """
     # Get all commits in PR
-    commits = repo.get_all_loop(
-        repo.api.pulls.list_commits, pull_number=pull["number"], quiet=True
+    commits = repo.client.list_pull_commits(
+        repo.owner, repo.name, pull["number"], quiet=True
     )
     commits = list(commits)
     if len(commits) == 0:
@@ -290,8 +190,8 @@ def _extract_hints(pull: dict, repo: Repo, issue_number: int) -> list[str]:
     commit_time = commits[0].commit.author.date  # str
     commit_time = time.mktime(time.strptime(commit_time, "%Y-%m-%dT%H:%M:%SZ"))
     # Get all comments in PR
-    all_comments = repo.get_all_loop(
-        repo.api.issues.list_comments, issue_number=issue_number, quiet=True
+    all_comments = repo.client.list_issue_comments(
+        repo.owner, repo.name, issue_number, quiet=True
     )
     all_comments = list(all_comments)
     # Iterate through all comments, only keep comments created before first commit
@@ -369,8 +269,8 @@ def extract_problem_statement_and_hints_django(
         text += f"{title}\n{body}\n"
 
         # Get time of first commit in PR
-        commits = repo.get_all_loop(
-            repo.api.pulls.list_commits, pull_number=pull["number"], quiet=True
+        commits = repo.client.list_pull_commits(
+            repo.owner, repo.name, pull["number"], quiet=True
         )
         commits = list(commits)
         if len(commits) == 0:
