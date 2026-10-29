@@ -123,14 +123,29 @@ def main(pr_file: str, output: str, token: Optional[str] = None):
     completed = 0
     with_tests = 0
     total_instances = 0
-    all_output = output + ".all"
+    output_final = output
+    all_output_final = output + ".all"
     seen_prs = set()
 
-    # Continue where we left off if output file already exists
-    if os.path.exists(all_output):
-        with open(all_output) as f:
+    # If final files already exist, skip
+    if os.path.exists(output_final) and os.path.exists(all_output_final):
+        logger.info(f"Task instances already complete for {output_final}, skipping...")
+        return
+
+    part_output = output_final + ".part"
+    part_all = all_output_final + ".part"
+
+    # Continue where we left off if partial or previous output file already exists
+    resume_source = part_all if os.path.exists(part_all) else (all_output_final if os.path.exists(all_output_final) else None)
+    if resume_source:
+        with open(resume_source, "r", encoding="utf-8") as f:
             for line in f:
-                pr = json.loads(line)
+                if not line.strip():
+                    continue
+                try:
+                    pr = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
                 if "instance_id" not in pr:
                     pr["instance_id"] = (
                         pr["repo"] + "-" + str(pr["pull_number"])
@@ -141,15 +156,15 @@ def main(pr_file: str, output: str, token: Optional[str] = None):
                     completed += 1
                     if has_test_patch(pr):
                         with_tests += 1
-    logger.info(f"Will skip {len(seen_prs)} pull requests that have already been inspected")
+        logger.info(f"Will skip {len(seen_prs)} pull requests that have already been inspected")
 
-    # Write to .all file for all PRs
-    write_mode_all = "w" if not os.path.exists(all_output) else "a"
-    with open(all_output, write_mode_all) as all_output:
-        # Write to output file for PRs with test suites
-        write_mode = "w" if not os.path.exists(output) else "a"
-        with open(output, write_mode) as output:
-            for ix, line in enumerate(open(pr_file)):
+    os.makedirs(os.path.dirname(os.path.abspath(output_final)), exist_ok=True)
+    write_mode_all = "a" if os.path.exists(part_all) else "w"
+    write_mode = "a" if os.path.exists(part_output) else "w"
+
+    with open(part_all, write_mode_all, encoding="utf-8") as all_output:
+        with open(part_output, write_mode, encoding="utf-8") as output:
+            for ix, line in enumerate(open(pr_file, "r", encoding="utf-8")):
                 total_instances += 1
                 pull = json.loads(line)
                 if ix % 100 == 0:
@@ -184,6 +199,10 @@ def main(pr_file: str, output: str, token: Optional[str] = None):
                         # If has test suite, write to output file
                         print(json.dumps(instance), end="\n", flush=True, file=output)
                         with_tests += 1
+
+    # Atomically rename .part files to final files upon full completion
+    os.replace(part_all, all_output_final)
+    os.replace(part_output, output_final)
     logger.info(f"[{', '.join(repos.keys())}] Total instances: {total_instances}, completed: {completed}, with tests: {with_tests}")
     logger.info(f"[{', '.join(repos.keys())}] Skipped {len(seen_prs)} pull requests that have already been inspected")
 

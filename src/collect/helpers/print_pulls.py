@@ -40,14 +40,25 @@ def log_all_pulls(
         .strftime("%Y-%m-%dT%H:%M:%SZ") \
         if cutoff_date is not None else None
 
-    with open(output, "w") as file:
-        for i_pull, pull in enumerate(repo.get_all_pulls(num_pages=30)):
-            setattr(pull, "resolved_issues", repo.extract_resolved_issues(pull))
-            print(json.dumps(obj2dict(pull)), end="\n", flush=True, file=file)
-            if max_pulls is not None and i_pull >= max_pulls:
-                break
-            if cutoff_date is not None and pull.created_at < cutoff_date:
-                break
+    os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
+    tmp_output = f"{output}.tmp.{os.getpid()}"
+
+    try:
+        with open(tmp_output, "w", encoding="utf-8") as file:
+            for i_pull, pull in enumerate(repo.get_all_pulls(num_pages=30)):
+                setattr(pull, "resolved_issues", repo.extract_resolved_issues(pull))
+                print(json.dumps(obj2dict(pull)), end="\n", flush=True, file=file)
+                if max_pulls is not None and i_pull >= max_pulls:
+                    break
+                if cutoff_date is not None and pull.created_at < cutoff_date:
+                    break
+        os.replace(tmp_output, output)
+    finally:
+        if os.path.exists(tmp_output):
+            try:
+                os.remove(tmp_output)
+            except OSError:
+                pass
 
 def main(
         repo_name: str,

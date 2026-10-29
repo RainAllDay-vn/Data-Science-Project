@@ -3,6 +3,7 @@
 """Script to collect pull requests and convert them to candidate task instances"""
 
 import argparse, os
+import signal
 import traceback
 
 from dotenv import load_dotenv
@@ -16,6 +17,10 @@ except ImportError:  # running as a standalone script
 
 
 load_dotenv()
+
+def _init_worker():
+    """Ignore SIGINT in worker processes so the parent process can coordinate shutdown."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 def split_instances(input_list: list, n: int) -> list:
     """
@@ -80,12 +85,15 @@ def construct_data_files(data: dict):
                 print(f"📁 Pull request data for {repo} already exists at {path_pr}, skipping...")
 
             path_task = os.path.join(path_tasks, f"{repo_name}-task-instances.jsonl")
-            if not os.path.exists(path_task):
+            path_task_all = f"{path_task}.all"
+            if not os.path.exists(path_task) or not os.path.exists(path_task_all):
                 print(f"Task instance data for {repo} not found, creating...")
                 build_dataset(path_pr, path_task, token)
                 print(f"✅ Successfully saved task instance data for {repo} to {path_task}")
             else:
                 print(f"📁 Task instance data for {repo} already exists at {path_task}, skipping...")
+        except KeyboardInterrupt:
+            raise
         except Exception as e:
             print("-"*80)
             print(f"Something went wrong for {repo}, skipping: {e}")
@@ -132,8 +140,18 @@ def main(
         for repos, token in zip(data_task_lists, tokens)
     ]
 
-    with Pool(len(tokens)) as p:
-        p.map(construct_data_files, data_pooled)
+    if len(tokens) == 1:
+        construct_data_files(data_pooled[0])
+    else:
+        pool = Pool(len(tokens), initializer=_init_worker)
+        try:
+            pool.map(construct_data_files, data_pooled)
+            pool.close()
+            pool.join()
+        except KeyboardInterrupt:
+            pool.terminate()
+            pool.join()
+            raise
 
 
 if __name__ == "__main__":

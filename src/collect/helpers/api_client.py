@@ -138,14 +138,39 @@ class GitHubClient:
         if category is None:
             category = _slug_category(method, full_url)
         skip_log = "/rate_limit" in full_url
-        start = time.perf_counter()
-        try:
-            resp = self.session.request(
-                method, url, params=params, json=body, timeout=_TIMEOUT
-            )
-        finally:
-            duration_ms = round((time.perf_counter() - start) * 1000, 1)
-        if not skip_log:
+
+        max_retries = 3
+        backoff = 2.0
+        resp = None
+
+        for attempt in range(max_retries):
+            start = time.perf_counter()
+            try:
+                resp = self.session.request(
+                    method, url, params=params, json=body, timeout=_TIMEOUT
+                )
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+                if attempt == max_retries - 1:
+                    raise
+                logger.warning(
+                    f"Transient network error for {full_url}: {e}. Retrying in {backoff}s (attempt {attempt + 1}/{max_retries})..."
+                )
+                time.sleep(backoff)
+                backoff *= 2
+                continue
+
+            # Retry on transient server errors (500, 502, 503, 504)
+            if resp.status_code in (500, 502, 503, 504) and attempt < max_retries - 1:
+                logger.warning(
+                    f"GitHub API returned {resp.status_code} for {full_url}. Retrying in {backoff}s (attempt {attempt + 1}/{max_retries})..."
+                )
+                time.sleep(backoff)
+                backoff *= 2
+                continue
+
+            break
+
+        if not skip_log and resp is not None:
             try:
                 response = resp.json()
             except ValueError:
@@ -409,10 +434,13 @@ class GitHubClient:
 
     def rate_limit(self) -> AttrDict | None:
         """Fetch current rate limit (not logged)"""
-        resp = self.session.get(f"{_REST_BASE}/rate_limit", timeout=_TIMEOUT)
-        if not resp.content:
+        try:
+            resp = self.session.get(f"{_REST_BASE}/rate_limit", timeout=_TIMEOUT)
+            if not resp.content:
+                return None
+            return dict2obj(resp.json())
+        except requests.exceptions.RequestException:
             return None
-        return dict2obj(resp.json())
 
     def graphql(
         self, query: str, variables: Optional[dict] = None
