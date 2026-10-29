@@ -3,7 +3,6 @@ import sys
 import json
 import signal
 import fire
-from tqdm import tqdm
 
 from helpers.get_tasks_pipeline import main as get_tasks_pipeline
 
@@ -64,82 +63,27 @@ def main(
     data = load_json(repo_path)
     total_repos = len(data)
 
-    print(f"Total number of repos: {total_repos}")
-    print(f"Starting pulling PRs from repo #{start_idx + 1}")
+    print(f"Total number of repos in file: {total_repos}")
 
     os.makedirs(prs_path, exist_ok=True)
     os.makedirs(tasks_path, exist_ok=True)
 
     end_idx = total_repos if num_repos_to_process == -1 else min(start_idx + num_repos_to_process, total_repos)
-    total_to_process = max(0, end_idx - start_idx)
+    target_repos = data[start_idx:end_idx]
 
-    pbar = tqdm(
-        total=total_to_process,
-        initial=0,
-        desc="Processing Repositories",
-        dynamic_ncols=True,
-    )
-
-    completed_in_session = 0
-    skipped_existing = 0
-    last_processed_repo = None
-
-    interrupt_count = 0
-    def sig_handler(signum, frame):
-        nonlocal interrupt_count
-        interrupt_count += 1
-        if interrupt_count > 1:
-            print("\n[Force Quit] Exiting immediately...", file=sys.stderr)
-            os._exit(130)
-        print("\n🛑 Interrupt received (Ctrl+C). Cleaning up current task...", file=sys.stderr)
-        raise KeyboardInterrupt
-
-    original_sigint = signal.getsignal(signal.SIGINT)
-    original_sigterm = signal.getsignal(signal.SIGTERM)
-    signal.signal(signal.SIGINT, sig_handler)
-    signal.signal(signal.SIGTERM, sig_handler)
+    print(f"Starting pulling PRs from repo #{start_idx + 1} to #{end_idx} (Total: {len(target_repos)})")
 
     try:
-        for idx in range(start_idx, end_idx):
-            git_repo = data[idx]
-            pbar.set_description(f"Repo #{idx + 1} ({git_repo})")
-
-            repo_name = git_repo.split("/")[1]
-            path_pr = os.path.join(prs_path, f"{repo_name}-prs.jsonl")
-            path_task = os.path.join(tasks_path, f"{repo_name}-task-instances.jsonl")
-            path_task_all = f"{path_task}.all"
-
-            # Skip immediately if PRs and all task instances already completely exist
-            if os.path.exists(path_pr) and os.path.exists(path_task) and os.path.exists(path_task_all):
-                skipped_existing += 1
-                pbar.update(1)
-                continue
-
-            last_processed_repo = git_repo
-            get_tasks_pipeline(
-                repos=[git_repo],
-                path_prs=prs_path,
-                path_tasks=tasks_path,
-            )
-            completed_in_session += 1
-            pbar.update(1)
+        get_tasks_pipeline(
+            repos=target_repos,
+            path_prs=prs_path,
+            path_tasks=tasks_path,
+            tokens=token,
+        )
         print("\n✅ All specified repositories processed successfully!")
     except KeyboardInterrupt:
-        pbar.close()
-        print("\n" + "=" * 60)
-        print("🛑 Process paused by user (Ctrl+C).")
-        print(f"Session summary:")
-        print(f"  - Repos newly completed this session: {completed_in_session}")
-        print(f"  - Repos skipped (already completed): {skipped_existing}")
-        if last_processed_repo is not None:
-            print(f"  - Last attempted repo: {last_processed_repo}")
-        print("\nTo continue, simply rerun the script.")
-        print("=" * 60 + "\n")
+        print("\n🛑 Process paused by user (Ctrl+C). To continue, simply rerun the script.")
         sys.exit(130)
-    finally:
-        signal.signal(signal.SIGINT, original_sigint)
-        signal.signal(signal.SIGTERM, original_sigterm)
-        pbar.close()
 
 if __name__ == '__main__':
     fire.Fire(main)

@@ -32,6 +32,12 @@ class HTTP403ForbiddenError(GitHubAPIError):
     pass
 
 
+class TokenExpiredOrInvalidError(GitHubAPIError):
+    """Raised when GitHub returns HTTP 401 or HTTP 403 indicating the token is expired or invalid"""
+
+    pass
+
+
 class HTTP404NotFoundError(GitHubAPIError):
     """Raised when GitHub returns HTTP 404 (not found)"""
 
@@ -187,7 +193,31 @@ class GitHubClient:
             )
         if resp.status_code == 404:
             raise HTTP404NotFoundError(full_url, response=resp)
+        if resp.status_code == 401:
+            raise TokenExpiredOrInvalidError(
+                f"GitHub token is invalid or expired (401 Unauthorized) for {full_url}: {resp.text[:300]}",
+                response=resp,
+            )
         if resp.status_code == 403:
+            err_text = resp.text.lower()
+            is_rate_limit = False
+            if "rate limit" in err_text or "secondary rate limit" in err_text:
+                is_rate_limit = True
+            elif "x-ratelimit-remaining" in resp.headers and resp.headers.get("x-ratelimit-remaining") == "0":
+                is_rate_limit = True
+            elif "retry-after" in resp.headers:
+                is_rate_limit = True
+
+            if not is_rate_limit and (
+                "bad credentials" in err_text
+                or "personal access token" in err_text
+                or "must authenticate" in err_text
+                or "requires authentication" in err_text
+            ):
+                raise TokenExpiredOrInvalidError(
+                    f"GitHub token is invalid or expired (403 Forbidden) for {full_url}: {resp.text[:300]}",
+                    response=resp,
+                )
             raise HTTP403ForbiddenError(full_url, response=resp)
         if resp.status_code >= 400:
             raise Exception(
@@ -278,6 +308,13 @@ class GitHubClient:
 
     def _wait_for_rate_limit(self, resp: Optional[requests.Response] = None) -> None:
         """Block until the token's core rate limit has remaining calls or secondary rate limit cools down"""
+        if resp is not None:
+            err_text = resp.text.lower() if hasattr(resp, "text") else ""
+            if "bad credentials" in err_text or "personal access token" in err_text:
+                raise TokenExpiredOrInvalidError(
+                    f"GitHub token is invalid or expired: {resp.text[:200]}", response=resp
+                )
+
         if resp is not None and "Retry-After" in resp.headers:
             try:
                 wait_sec = int(resp.headers["Retry-After"]) + 5
@@ -289,6 +326,7 @@ class GitHubClient:
             except (ValueError, TypeError):
                 pass
 
+        retries_without_core = 0
         while True:
             rl = self.rate_limit()
             core = getattr(getattr(rl, "resources", None), "core", None)
@@ -305,8 +343,15 @@ class GitHubClient:
                 )
                 time.sleep(wait_sec)
             else:
-                logger.warning("Rate limit exhausted, waiting 60s before retrying...")
-                time.sleep(60)
+                retries_without_core += 1
+                if retries_without_core > 3:
+                    raise TokenExpiredOrInvalidError(
+                        "Unable to read valid rate limit info after multiple attempts. Token may be invalid or expired."
+                    )
+                logger.warning(
+                    f"Rate limit exhausted or unreadable, waiting 10s before retrying (attempt {retries_without_core}/3)..."
+                )
+                time.sleep(10)
 
     # ------------------------------------------------------------ REST: repos
 
@@ -436,6 +481,11 @@ class GitHubClient:
         """Fetch current rate limit (not logged)"""
         try:
             resp = self.session.get(f"{_REST_BASE}/rate_limit", timeout=_TIMEOUT)
+            if resp.status_code == 401:
+                raise TokenExpiredOrInvalidError(
+                    f"GitHub token is invalid or expired (401 on /rate_limit): {resp.text[:200]}",
+                    response=resp,
+                )
             if not resp.content:
                 return None
             return dict2obj(resp.json())
