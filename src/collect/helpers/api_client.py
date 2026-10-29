@@ -15,8 +15,27 @@ from urllib.parse import urlencode
 
 import requests
 from fastcore.basics import AttrDict
-from fastcore.net import HTTP403ForbiddenError, HTTP404NotFoundError
 from fastcore.xtras import dict2obj
+
+
+class GitHubAPIError(Exception):
+    """Base exception for GitHub API errors"""
+
+    def __init__(self, message: str, response: Optional[requests.Response] = None):
+        super().__init__(message)
+        self.response = response
+
+
+class HTTP403ForbiddenError(GitHubAPIError):
+    """Raised when GitHub returns HTTP 403 (e.g. rate limit or forbidden)"""
+
+    pass
+
+
+class HTTP404NotFoundError(GitHubAPIError):
+    """Raised when GitHub returns HTTP 404 (not found)"""
+
+    pass
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -142,9 +161,9 @@ class GitHubClient:
                 },
             )
         if resp.status_code == 404:
-            raise HTTP404NotFoundError(full_url)
+            raise HTTP404NotFoundError(full_url, response=resp)
         if resp.status_code == 403:
-            raise HTTP403ForbiddenError(full_url)
+            raise HTTP403ForbiddenError(full_url, response=resp)
         if resp.status_code >= 400:
             raise Exception(
                 f"GitHub API returned {resp.status_code} for {full_url}: {resp.text[:500]}"
@@ -206,24 +225,24 @@ class GitHubClient:
                     break
                 if not quiet:
                     rl = self.rate_limit()
+                    rem = (
+                        rl.resources.core.remaining
+                        if rl and hasattr(rl, "resources") and hasattr(rl.resources, "core")
+                        else "unknown"
+                    )
                     logger.info(
                         f"[{path}] Processed page {page} ({per_page} values per page). "
-                        f"Remaining calls: {rl.resources.core.remaining}"
+                        f"Remaining calls: {rem}"
                     )
                 if num_pages is not None and page >= num_pages:
                     break
                 page += 1
-            except HTTP403ForbiddenError:
-                logger.error(f"[{path}] Error processing page {page} - rate limited")
-                while True:
-                    rl = self.rate_limit()
-                    if rl.resources.core.remaining > 0:
-                        break
-                    logger.info(
-                        f"[{path}] Waiting for rate limit reset, "
-                        f"checking again in 5 minutes"
-                    )
-                    time.sleep(60 * 5)
+            except HTTP403ForbiddenError as e:
+                logger.warning(f"[{path}] Rate limited on page {page}, waiting for reset...")
+                self._wait_for_rate_limit(e.response)
+            except HTTP404NotFoundError:
+                logger.warning(f"[{path}] Endpoint not found (404), stopping pagination")
+                break
             except Exception as e:
                 logger.error(f"[{path}] Error processing page {page} - {e}")
                 break
@@ -232,14 +251,37 @@ class GitHubClient:
                 f"[{path}] Processed {(page - 1) * per_page + len(values)} values"
             )
 
-    def _wait_for_rate_limit(self) -> None:
-        """Block until the token's core rate limit has remaining calls"""
+    def _wait_for_rate_limit(self, resp: Optional[requests.Response] = None) -> None:
+        """Block until the token's core rate limit has remaining calls or secondary rate limit cools down"""
+        if resp is not None and "Retry-After" in resp.headers:
+            try:
+                wait_sec = int(resp.headers["Retry-After"]) + 5
+                logger.warning(
+                    f"Secondary rate limit hit (Retry-After header). Waiting {wait_sec}s..."
+                )
+                time.sleep(wait_sec)
+                return
+            except (ValueError, TypeError):
+                pass
+
         while True:
             rl = self.rate_limit()
-            if rl is not None and rl.resources.core.remaining > 0:
+            core = getattr(getattr(rl, "resources", None), "core", None)
+            if core is not None and getattr(core, "remaining", 0) > 0:
                 return
-            logger.info("Rate limit exhausted, waiting 5 minutes before retrying")
-            time.sleep(60 * 5)
+
+            reset_ts = getattr(core, "reset", None) if core else None
+            if reset_ts:
+                wait_sec = max(5, int(reset_ts - time.time()) + 5)
+                reset_utc = datetime.fromtimestamp(reset_ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+                logger.warning(
+                    f"Rate limit exhausted ({getattr(core, 'remaining', 0)}/{getattr(core, 'limit', 0)}). "
+                    f"Waiting {wait_sec}s until reset at {reset_utc}..."
+                )
+                time.sleep(wait_sec)
+            else:
+                logger.warning("Rate limit exhausted, waiting 60s before retrying...")
+                time.sleep(60)
 
     # ------------------------------------------------------------ REST: repos
 
@@ -250,8 +292,8 @@ class GitHubClient:
                 return self._json(
                     "GET", f"{_REST_BASE}/repos/{owner}/{name}", category="repos_get"
                 )
-            except HTTP403ForbiddenError:
-                self._wait_for_rate_limit()
+            except HTTP403ForbiddenError as e:
+                self._wait_for_rate_limit(e.response)
             except HTTP404NotFoundError:
                 return None
 
@@ -300,7 +342,11 @@ class GitHubClient:
 
     def get_diff(self, url: str) -> str:
         """Fetch a PR diff text (e.g. `pull["diff_url"]`)"""
-        return self._request("GET", url, category="pull_diff").text
+        while True:
+            try:
+                return self._request("GET", url, category="pull_diff").text
+            except HTTP403ForbiddenError as e:
+                self._wait_for_rate_limit(e.response)
 
     # ------------------------------------------------------------ REST: issues
 
@@ -313,8 +359,8 @@ class GitHubClient:
                     f"{_REST_BASE}/repos/{owner}/{name}/issues/{issue_number}",
                     category="issues_get",
                 )
-            except HTTP403ForbiddenError:
-                self._wait_for_rate_limit()
+            except HTTP403ForbiddenError as e:
+                self._wait_for_rate_limit(e.response)
             except HTTP404NotFoundError:
                 return None
 
