@@ -126,7 +126,7 @@ def main(args):
                     total=len(remaining_dataset),
                     desc="Scraping repos"
                 )
-                for repo_results in pool.imap_unordered(load_repo_bucket, bucket_list):
+                for repo_results in pool.imap(load_repo_bucket, bucket_list):
                     for inst in repo_results:
                         f_out.write(srsly.json_dumps(inst) + "\n")
                         seen_instances[inst["instance_id"]] = inst
@@ -186,7 +186,7 @@ def main(args):
         try:
             with open(args.save_file_name, "a", encoding="utf-8") as f_save:
                 pbar = tqdm(
-                    pool.imap_unordered(process_instance, remaining_for_phase2),
+                    pool.imap(process_instance, remaining_for_phase2),
                     total=len(remaining_for_phase2),
                     desc="Extracting contrastive pairs"
                 )

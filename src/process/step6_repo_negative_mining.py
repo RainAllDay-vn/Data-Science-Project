@@ -5,9 +5,6 @@ import fire
 import torch
 from tqdm import tqdm
 from datasets import load_dataset
-from beir.retrieval.search.dense import DenseRetrievalExactSearch as DRES
-from beir.retrieval.evaluation import EvaluateRetrieval
-from beir.retrieval import models
 from sentence_transformers import SentenceTransformer
 
 _CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -23,67 +20,86 @@ def count_lines(file_name, chunk_size=1024*1024):
             count += chunk.count(b'\n')
     return count
 
-class RetrieverInference:
-    def __init__(self, file_name, batch_size=16):
-        contrast_encoder = models.SentenceBERT()
-        st_model = SentenceTransformer("cornstack/CodeRankEmbed", trust_remote_code=True).to(torch.bfloat16)
-        st_model.max_seq_length = 1024
-        contrast_encoder.q_model = st_model
-        contrast_encoder.doc_model = st_model
-        model = DRES(contrast_encoder, batch_size=batch_size, corpus_chunk_size=512*9999)
-        self.retriever = EvaluateRetrieval(model, score_function="dot", k_values=[100])
+class CachedRetrieverInference:
+    def __init__(self, file_name, batch_size=16, max_seq_length=1024):
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.st_model = SentenceTransformer("cornstack/CodeRankEmbed", trust_remote_code=True)
+        self.st_model.max_seq_length = max_seq_length
+        if self.device == "cuda":
+            self.st_model = self.st_model.to(torch.bfloat16).to(self.device)
+        self.batch_size = batch_size
         self.file_name = file_name
+        self.current_repo = None
+        self.cache = {}  # {code_text: embedding_tensor}
         
-    def __call__(self, inst):
-        queries = {'query_0': f'Represent this query for searching relevant code: {inst["query"]}', 'dummy': 'dummy'}
-        corpus = {}
-        
-        for i, doc in enumerate(inst['negative_codes']):
-            corpus[f'doc_{i}'] = {
-                "title": "",
-                "text": doc
-            }
-        
-        corpus['doc_gt'] = {"title": "", "text": inst['positive_code']}
+    def _encode_texts(self, texts: list[str]) -> torch.Tensor:
+        """Batch encode texts into 2D tensor."""
+        embs = self.st_model.encode(
+            texts,
+            batch_size=self.batch_size,
+            show_progress_bar=False,
+            convert_to_tensor=True,
+            normalize_embeddings=False
+        )
+        return embs
 
-        results = self.retriever.retrieve(corpus, queries)
+    def __call__(self, inst):
+        repo = inst.get('repo', 'unknown')
         
-        if 'doc_gt' not in results['query_0']:
-            inst['positive_code_score'] = 0
-            inst['positive_code_rank'] = 99999
-            sorted_res = []
-        else:
-            sorted_res = [(inst['positive_code'], 'doc_gt', results['query_0']['doc_gt'])]
-        
-        for doc_id in results['query_0'].keys():
-            if doc_id != 'doc_gt':
-                idx = doc_id.split('_')[-1]
-                sorted_res.append((inst['negative_codes'][int(idx)], doc_id, results['query_0'][doc_id]))
-                
-        sorted_res = sorted(sorted_res, key=lambda x: x[2], reverse=True)       
+        # When moving to a new repo, flush the dictionary
+        if repo != self.current_repo:
+            self.cache.clear()
+            self.current_repo = repo
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+        neg_codes = inst.get('negative_codes', [])
+        pos_code = inst.get('positive_code', '')
+        all_codes = [pos_code] + neg_codes
+
+        # Find only codes not yet in the dictionary
+        missing_codes = [c for c in all_codes if c not in self.cache]
+        if missing_codes:
+            new_embs = self._encode_texts(missing_codes)
+            for c, emb in zip(missing_codes, new_embs):
+                self.cache[c] = emb.detach().cpu()
+
+        # Build document tensors and calculate similarity
+        doc_embs = torch.stack([self.cache[c] for c in all_codes]).to(self.device)
+        query_text = f"Represent this query for searching relevant code: {inst['query']}"
+        query_emb = self._encode_texts([query_text])[0]
+
+        scores = torch.matmul(doc_embs, query_emb).float().cpu().tolist()
+
+        # Rank and assign scores (pos_code is index 0)
+        scored_candidates = [(pos_code, "doc_gt", scores[0], True)]
+        for i, neg_code in enumerate(neg_codes):
+            scored_candidates.append((neg_code, f"doc_{i}", scores[i + 1], False))
+
+        scored_candidates.sort(key=lambda x: x[2], reverse=True)
+
         inst['negative_codes'] = []
         inst['negative_ids'] = []
         inst['negative_code_scores'] = []
         inst['negative_code_rank'] = []
-        for i, x in enumerate(sorted_res):
-            if x[1] != 'doc_gt':
-                inst['negative_codes'].append(x[0])
-                inst['negative_ids'].append(x[1])
-                inst['negative_code_scores'].append(x[2])
-                inst['negative_code_rank'].append(i)
+
+        for rank, (code, doc_id, score, is_pos) in enumerate(scored_candidates):
+            if is_pos:
+                inst['positive_code_score'] = score
+                inst['positive_code_rank'] = rank
             else:
-                inst['positive_code_score'] = x[2]
-                inst['positive_code_rank'] = i
-        
+                inst['negative_codes'].append(code)
+                inst['negative_ids'].append(doc_id)
+                inst['negative_code_scores'].append(score)
+                inst['negative_code_rank'].append(rank)
+
         with open(self.file_name, 'a', encoding='utf-8') as f:
             f.write(json.dumps(inst) + '\n')
-        
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
 
 def main(
     data_path=DEFAULT_DATA_PATH,
     batch_size=16,
+    max_seq_length=1024,
     overwrite=False,
     save_file_name=DEFAULT_SAVE_PATH
 ):
@@ -100,7 +116,11 @@ def main(
 
     print(f'Already processed instances: {already_processed}')
     
-    inference = RetrieverInference(save_file_name, batch_size=batch_size)
+    inference = CachedRetrieverInference(
+        save_file_name,
+        batch_size=batch_size,
+        max_seq_length=max_seq_length
+    )
     ds = load_dataset('json', data_files=data_path, split='train', streaming=True)
 
     num_processed = 0
