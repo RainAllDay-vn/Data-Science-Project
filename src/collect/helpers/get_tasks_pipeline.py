@@ -328,6 +328,8 @@ def main(
                 w.terminate()
         for w in workers:
             w.join(timeout=1.0)
+        repo_queue.cancel_join_thread()
+        result_queue.cancel_join_thread()
         raise
 
     finally:
@@ -342,6 +344,8 @@ def main(
             w.join(timeout=1.0)
             if w.is_alive():
                 w.terminate()
+        repo_queue.cancel_join_thread()
+        result_queue.cancel_join_thread()
         pbar.close()
 
     print("\n" + "=" * 60)

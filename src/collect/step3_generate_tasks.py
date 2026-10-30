@@ -83,7 +83,7 @@ def main(
         print("\n✅ All specified repositories processed successfully!")
     except KeyboardInterrupt:
         print("\n🛑 Process paused by user (Ctrl+C). To continue, simply rerun the script.")
-        sys.exit(130)
+        os._exit(130)
 
 if __name__ == '__main__':
     fire.Fire(main)

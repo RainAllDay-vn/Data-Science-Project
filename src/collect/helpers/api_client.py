@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import random
 import threading
 import time
 from datetime import datetime, timezone
@@ -28,6 +29,12 @@ class GitHubAPIError(Exception):
 
 class HTTP403ForbiddenError(GitHubAPIError):
     """Raised when GitHub returns HTTP 403 (e.g. rate limit or forbidden)"""
+
+    pass
+
+
+class HTTP429TooManyRequestsError(HTTP403ForbiddenError):
+    """Raised when GitHub returns HTTP 429 (Too Many Requests / Secondary Rate Limit)"""
 
     pass
 
@@ -145,8 +152,7 @@ class GitHubClient:
             category = _slug_category(method, full_url)
         skip_log = "/rate_limit" in full_url
 
-        max_retries = 3
-        backoff = 2.0
+        max_retries = 5
         resp = None
 
         for attempt in range(max_retries):
@@ -158,20 +164,34 @@ class GitHubClient:
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
                 if attempt == max_retries - 1:
                     raise
+                backoff = round(random.uniform(3.0, 5.0), 2)
                 logger.warning(
-                    f"Transient network error for {full_url}: {e}. Retrying in {backoff}s (attempt {attempt + 1}/{max_retries})..."
+                    f"Transient network error for {full_url}: {e}. Retrying in {backoff:.2f}s (attempt {attempt + 1}/{max_retries})..."
                 )
                 time.sleep(backoff)
-                backoff *= 2
+                continue
+
+            # Retry on 429 Too Many Requests (rate limiting)
+            if resp.status_code == 429 and attempt < max_retries - 1:
+                retry_after = resp.headers.get("Retry-After")
+                if retry_after and retry_after.isdigit():
+                    wait_time = int(retry_after) + round(random.uniform(3.0, 5.0), 2)
+                else:
+                    wait_time = round(random.uniform(3.0, 5.0), 2)
+                logger.warning(
+                    f"GitHub API returned 429 Too Many Requests for {full_url}. "
+                    f"Retrying in {wait_time:.2f}s (attempt {attempt + 1}/{max_retries})..."
+                )
+                time.sleep(wait_time)
                 continue
 
             # Retry on transient server errors (500, 502, 503, 504)
             if resp.status_code in (500, 502, 503, 504) and attempt < max_retries - 1:
+                backoff = round(random.uniform(3.0, 5.0), 2)
                 logger.warning(
-                    f"GitHub API returned {resp.status_code} for {full_url}. Retrying in {backoff}s (attempt {attempt + 1}/{max_retries})..."
+                    f"GitHub API returned {resp.status_code} for {full_url}. Retrying in {backoff:.2f}s (attempt {attempt + 1}/{max_retries})..."
                 )
                 time.sleep(backoff)
-                backoff *= 2
                 continue
 
             break
@@ -196,6 +216,11 @@ class GitHubClient:
         if resp.status_code == 401:
             raise TokenExpiredOrInvalidError(
                 f"GitHub token is invalid or expired (401 Unauthorized) for {full_url}: {resp.text[:300]}",
+                response=resp,
+            )
+        if resp.status_code == 429:
+            raise HTTP429TooManyRequestsError(
+                f"GitHub API returned 429 Too Many Requests for {full_url}: {resp.text[:300]}",
                 response=resp,
             )
         if resp.status_code == 403:
@@ -325,6 +350,13 @@ class GitHubClient:
                 return
             except (ValueError, TypeError):
                 pass
+
+        if resp is not None and getattr(resp, "status_code", None) == 429:
+            logger.warning(
+                "Secondary rate limit / 429 hit without Retry-After header. Cooling down for 60s..."
+            )
+            time.sleep(60)
+            return
 
         retries_without_core = 0
         while True:
