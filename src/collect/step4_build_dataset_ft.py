@@ -1,56 +1,64 @@
 #!/usr/bin/env python3
 
 import argparse
+from collections import defaultdict
 import glob
 import json
 import os
 import random
 
 from tqdm import tqdm
-from datetime import datetime
 
 
 def main(instances_path: str, output_dir: str, seed: int):
     """
-    Combine all non-eval task instances into a single fine tuning dataset
+    Combine all non-eval task instances into a single fine tuning dataset,
+    grouped and sorted by repository.
 
     Args:
         instances_path (str): Path to directory containing all candidate task instances
-        output_path (str): Path to save output fine tuning dataset to
-        eval_path (str): Path to directory containing all eval task instances
+        output_dir (str): Path to save output fine tuning dataset to
         seed (int): Random seed
     """
-    # Define output file name
     random.seed(seed)
     SWE_PRS_FT_DATASET = "SWE_PRS_FT_DATASET.jsonl"
-    if not os.path.exists(output_dir):
-        os.mkdir(output_dir)
+    os.makedirs(output_dir, exist_ok=True)
     destination = os.path.join(output_dir, SWE_PRS_FT_DATASET)
-    total_insts, total_repos = 0, 0
+    temp_destination = destination + ".tmp"
 
+    repo_to_instances = defaultdict(list)
+    dataset_paths = glob.glob(os.path.join(instances_path, "*-task-instances.jsonl.all"))
+    print(f"Reading {len(dataset_paths)} repo task files from {instances_path}...")
 
-    # Create fine tuning dataset
-    with open(destination, "w") as f_out:
-        for dataset_path in tqdm(
-            glob.glob(os.path.join(instances_path, "*-task-instances.jsonl.all"))
-        ):
-            total_repos += 1
-            with open(dataset_path) as f:
-                lines = f.readlines()
+    for dataset_path in tqdm(dataset_paths, desc="Loading task instances"):
+        with open(dataset_path, "r", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                try:
+                    item = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if "test_patch" in item:
+                    del item["test_patch"]
+                repo = item.get("repo", "unknown")
+                repo_to_instances[repo].append(item)
 
-                # Shuffle lines
-                random.shuffle(lines)
+    total_insts = 0
+    sorted_repos = sorted(repo_to_instances.keys())
+    print(f"Writing instances grouped and sorted across {len(sorted_repos)} repositories...")
 
-                # Keep 500 lines per dataset
-                for line in lines:
-                    line = json.loads(line)
-                    if "test_patch" in line:
-                        del line["test_patch"]
-                    f_out.write(json.dumps(line) + "\n")
-                    total_insts += 1
+    with open(temp_destination, "w", encoding="utf-8") as f_out:
+        for repo in tqdm(sorted_repos, desc="Writing sorted dataset"):
+            instances = repo_to_instances[repo]
+            random.shuffle(instances)  # Shuffle order within the repository
+            for item in instances:
+                f_out.write(json.dumps(item) + "\n")
+                total_insts += 1
 
+    os.replace(temp_destination, destination)
     print(
-        f"Fine tuning dataset saved to {destination} ({total_insts} instances from {total_repos} repos)"
+        f"✅ Fine tuning dataset saved to {destination} ({total_insts} instances from {len(sorted_repos)} repos, sorted by repo)"
     )
 
 
