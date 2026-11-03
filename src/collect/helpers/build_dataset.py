@@ -4,6 +4,7 @@ import argparse
 import json
 import logging
 import os
+import sys
 from typing import Optional
 
 try:
@@ -18,6 +19,18 @@ except ImportError:  # running as a standalone script
         extract_problem_statement_and_hints,
         Repo,
     )
+
+_CONVERSION_DIR = os.path.abspath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "conversion"))
+sys.path.insert(0, _CONVERSION_DIR)
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+import prs_spec
+import task_instances_spec
+from log_conversion_base import ROW_GROUP_SIZE
+from producer_bridge import verify_and_convert
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -101,13 +114,28 @@ def has_test_patch(instance: dict) -> bool:
     return True
 
 
+def iter_pull_records(pr_file: str):
+    """Yield pull-request record dicts from a parquet or legacy JSONL file."""
+    if pr_file.endswith(".parquet"):
+        with pq.ParquetFile(pr_file) as pf:
+            for batch in pf.iter_batches(batch_size=ROW_GROUP_SIZE):
+                for row in batch.to_pylist():
+                    yield prs_spec.row_to_record(row)
+    else:
+        with open(pr_file, "r", encoding="utf-8") as f:
+            for line in f:
+                if line.strip():
+                    yield json.loads(line)
+
+
 def main(pr_file: str, output: str, token: Optional[str] = None):
     """
     Main thread for creating task instances from pull requests
 
     Args:
-        pr_file (str): path to pull request JSONL file
-        output (str): output file name
+        pr_file (str): path to pull request parquet (or legacy JSONL) file
+        output (str): output file name (parquet target; JSONL is kept if
+            the built records fail round-trip verification)
         token (str): GitHub token
     """
     if token is None:
@@ -123,13 +151,20 @@ def main(pr_file: str, output: str, token: Optional[str] = None):
     completed = 0
     with_tests = 0
     total_instances = 0
-    output_final = output
-    all_output_final = output + ".all"
+    output_parquet = output
+    output_final = os.path.splitext(output)[0] + ".jsonl"
+    all_output_final = output_final + ".all"
     seen_prs = set()
 
-    # If final files already exist, skip
-    if os.path.exists(output_final) and os.path.exists(all_output_final):
-        logger.info(f"Task instances already complete for {output_final}, skipping...")
+    # If final parquet already exists, skip
+    if os.path.exists(output_parquet):
+        logger.info(f"Task instances already complete for {output_parquet}, skipping...")
+        return
+
+    # If JSONL outputs from a previous run exist, only (re-)attempt the
+    # verified parquet conversion; the dataset itself is already complete
+    if os.path.exists(all_output_final) and os.path.exists(output_final):
+        _publish_or_keep(all_output_final, output_parquet, output_final)
         return
 
     part_output = output_final + ".part"
@@ -164,9 +199,8 @@ def main(pr_file: str, output: str, token: Optional[str] = None):
 
     with open(part_all, write_mode_all, encoding="utf-8") as all_output:
         with open(part_output, write_mode, encoding="utf-8") as output:
-            for ix, line in enumerate(open(pr_file, "r", encoding="utf-8")):
+            for ix, pull in enumerate(iter_pull_records(pr_file)):
                 total_instances += 1
-                pull = json.loads(line)
                 if ix % 100 == 0:
                     logger.info(
                         f"[{pull['base']['repo']['full_name']}] (Up to {ix} checked) "
@@ -205,6 +239,33 @@ def main(pr_file: str, output: str, token: Optional[str] = None):
     os.replace(part_output, output_final)
     logger.info(f"[{', '.join(repos.keys())}] Total instances: {total_instances}, completed: {completed}, with tests: {with_tests}")
     logger.info(f"[{', '.join(repos.keys())}] Skipped {len(seen_prs)} pull requests that have already been inspected")
+
+    _publish_or_keep(all_output_final, output_parquet, output_final)
+
+
+def _publish_or_keep(all_jsonl: str, parquet_target: str, filtered_jsonl: str) -> None:
+    """Verify the .all JSONL and publish parquet (dropping both JSONLs) on success."""
+    tmp_parquet = f"{parquet_target}.tmp.{os.getpid()}"
+    try:
+        failed = verify_and_convert(
+            task_instances_spec, all_jsonl, tmp_parquet)
+        if failed:
+            shown = ", ".join(map(str, failed[:10]))
+            more = f" (+{len(failed) - 10} more)" if len(failed) > 10 else ""
+            logger.warning(
+                f"{len(failed)} record(s) failed parquet verification "
+                f"(lines: {shown}{more}); keeping JSONL at {all_jsonl}"
+            )
+            return
+        os.replace(tmp_parquet, parquet_target)
+        os.remove(all_jsonl)
+        os.remove(filtered_jsonl)
+    finally:
+        if os.path.exists(tmp_parquet):
+            try:
+                os.remove(tmp_parquet)
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":

@@ -42,7 +42,8 @@ import pyarrow as pa
 
 from log_conversion_base import _apply_ovr, _cj, _pj, run_cli
 
-__all__ = ["json_to_row", "row_to_jsonl", "COLUMNS", "SCHEMA"]
+__all__ = ["json_to_row", "row_to_record", "row_to_jsonl", "COLUMNS",
+           "SCHEMA"]
 
 DEFAULT_LOG = (Path(__file__).resolve().parents[2] / "data" / "tasks"
                / "aiohttp-task-instances.jsonl.all")
@@ -101,8 +102,8 @@ def json_to_row(record):
     return row
 
 
-def row_to_jsonl(row):
-    """Convert one row dict (as produced by json_to_row or Parquet) into one JSONL line."""
+def row_to_record(row):
+    """Convert one row dict (as produced by json_to_row or Parquet) into the record dict."""
     record = {k: row[k] for k in KEY_ORDER if row.get(k) is not None}
     if record.get("issue_numbers") is not None:
         record["issue_numbers"] = json.loads(record["issue_numbers"])
@@ -112,7 +113,12 @@ def row_to_jsonl(row):
     missing = [k for k in KEY_ORDER if k not in record]
     if missing:
         raise ValueError(f"record is missing fields after restore: {missing}")
-    return json.dumps({k: record[k] for k in KEY_ORDER})
+    return {k: record[k] for k in KEY_ORDER}
+
+
+def row_to_jsonl(row):
+    """Convert one row dict (as produced by json_to_row or Parquet) into one JSONL line."""
+    return json.dumps(row_to_record(row))
 
 
 if __name__ == "__main__":

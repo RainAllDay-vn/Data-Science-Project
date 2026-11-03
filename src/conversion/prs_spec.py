@@ -56,7 +56,8 @@ from log_conversion_base import (_apply_ovr, _cj, _compact_labels,
                                  _expand_user, _pj, _split_base, run_cli)
 from pulls_list_log_conversion import ITEM_SHAPES
 
-__all__ = ["json_to_row", "row_to_jsonl", "COLUMNS", "SCHEMA"]
+__all__ = ["json_to_row", "row_to_record", "row_to_jsonl", "COLUMNS",
+           "SCHEMA"]
 
 DEFAULT_LOG = (Path(__file__).resolve().parents[2] / "data" / "prs"
                / "aiohttp-prs.jsonl")
@@ -216,8 +217,8 @@ def json_to_row(record):
     return row
 
 
-def row_to_jsonl(row):
-    """Convert one row dict (as produced by json_to_row or Parquet) into one JSONL line."""
+def row_to_record(row):
+    """Convert one row dict (as produced by json_to_row or Parquet) into the raw record dict."""
     ovr = _pj(row.get("ovr")) or {}
     shape = row["shape"]
     keys = _PRS_SHAPES[shape]
@@ -286,7 +287,12 @@ def row_to_jsonl(row):
     rec = {k: v[k] for k in keys}
     for path, value in ovr.items():
         _apply_ovr(rec, path, value)
-    return json.dumps(rec)
+    return rec
+
+
+def row_to_jsonl(row):
+    """Convert one row dict (as produced by json_to_row or Parquet) into one JSONL line."""
+    return json.dumps(row_to_record(row))
 
 
 if __name__ == "__main__":

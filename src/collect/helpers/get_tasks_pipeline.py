@@ -74,17 +74,21 @@ def process_single_repo(
     repo = repo.strip(",").strip()
     repo_name = repo.split("/")[1]
 
-    path_pr = os.path.join(path_prs, f"{repo_name}-prs.jsonl")
+    path_pr = os.path.join(path_prs, f"{repo_name}-prs.parquet")
+    path_pr_jsonl = os.path.join(path_prs, f"{repo_name}-prs.jsonl")
     if cutoff_date:
-        path_pr = path_pr.replace(".jsonl", f"-{cutoff_date}.jsonl")
-    path_task = os.path.join(path_tasks, f"{repo_name}-task-instances.jsonl")
-    path_task_all = f"{path_task}.all"
+        path_pr = path_pr.replace(".parquet", f"-{cutoff_date}.parquet")
+        path_pr_jsonl = path_pr_jsonl.replace(".jsonl", f"-{cutoff_date}.jsonl")
+    path_task = os.path.join(path_tasks, f"{repo_name}-task-instances.parquet")
+    path_task_jsonl = os.path.join(path_tasks, f"{repo_name}-task-instances.jsonl")
 
-    # Fast skip if already fully done
-    if os.path.exists(path_pr) and os.path.exists(path_task) and os.path.exists(path_task_all):
+    # Fast skip if already fully done (parquet published) or data exists
+    # as JSONL kept back by failed verification
+    pr_exists = os.path.exists(path_pr) or os.path.exists(path_pr_jsonl)
+    if pr_exists and os.path.exists(path_task):
         return "SKIPPED"
 
-    if not os.path.exists(path_pr):
+    if not pr_exists:
         logger.info(f"Collecting PRs for {repo} -> {path_pr}...")
         print_pulls(
             repo,
@@ -95,9 +99,10 @@ def process_single_repo(
         )
         logger.info(f"✅ Saved PR data for {repo} to {path_pr}")
 
-    if not os.path.exists(path_task) or not os.path.exists(path_task_all):
+    if not os.path.exists(path_task):
+        pr_source = path_pr if os.path.exists(path_pr) else path_pr_jsonl
         logger.info(f"Building task instances for {repo} -> {path_task}...")
-        build_dataset(path_pr, path_task, token)
+        build_dataset(pr_source, path_task, token)
         logger.info(f"✅ Saved task instance data for {repo} to {path_task}")
 
     return "SUCCESS"

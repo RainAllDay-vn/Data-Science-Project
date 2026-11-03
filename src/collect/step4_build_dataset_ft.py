@@ -6,8 +6,16 @@ import glob
 import json
 import os
 import random
+import sys
 
+import pyarrow.parquet as pq
 from tqdm import tqdm
+
+_CONVERSION_DIR = os.path.abspath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "conversion"))
+sys.path.insert(0, _CONVERSION_DIR)
+
+from task_instances_spec import row_to_record as tasks_row_to_record
 
 
 def main(instances_path: str, output_dir: str, seed: int):
@@ -27,22 +35,37 @@ def main(instances_path: str, output_dir: str, seed: int):
     temp_destination = destination + ".tmp"
 
     repo_to_instances = defaultdict(list)
-    dataset_paths = glob.glob(os.path.join(instances_path, "*-task-instances.jsonl.all"))
+    parquet_paths = set(glob.glob(os.path.join(instances_path, "*-task-instances.parquet")))
+    jsonl_paths = set(glob.glob(os.path.join(instances_path, "*-task-instances.jsonl.all")))
+    # Skip legacy JSONLs whose repo already has a verified parquet file
+    dataset_paths = sorted(
+        parquet_paths
+        | {p for p in jsonl_paths if p[:-len(".jsonl.all")] + ".parquet" not in parquet_paths}
+    )
     print(f"Reading {len(dataset_paths)} repo task files from {instances_path}...")
 
     for dataset_path in tqdm(dataset_paths, desc="Loading task instances"):
-        with open(dataset_path, "r", encoding="utf-8") as f:
-            for line in f:
-                if not line.strip():
-                    continue
-                try:
-                    item = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if "test_patch" in item:
-                    del item["test_patch"]
-                repo = item.get("repo", "unknown")
-                repo_to_instances[repo].append(item)
+        if dataset_path.endswith(".parquet"):
+            with pq.ParquetFile(dataset_path) as pf:
+                for batch in pf.iter_batches(batch_size=1024):
+                    for row in batch.to_pylist():
+                        item = tasks_row_to_record(row)
+                        item.pop("test_patch", None)
+                        repo = item.get("repo", "unknown")
+                        repo_to_instances[repo].append(item)
+        else:
+            with open(dataset_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    try:
+                        item = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if "test_patch" in item:
+                        del item["test_patch"]
+                    repo = item.get("repo", "unknown")
+                    repo_to_instances[repo].append(item)
 
     total_insts = 0
     sorted_repos = sorted(repo_to_instances.keys())
