@@ -68,13 +68,18 @@ _ERROR_KEYS = ("message", "documentation_url", "status")
 ITEM_SHAPES = {
     0: ("sha", "node_id", "commit", "url", "html_url", "comments_url",
         "author", "committer", "parents"),
+    1: ("sha", "node_id", "commit", "url", "html_url", "comments_url",
+        "author", "committer", "parents", "pusher"),
 }
 SHAPE_ID = {v: k for k, v in ITEM_SHAPES.items()}
 
 
 def _compact_commit(commit, ovr, path, base, sha):
-    if tuple(commit.keys()) != ("author", "committer", "message", "tree",
-                                "url", "comment_count", "verification"):
+    if tuple(commit.keys()) not in (
+            ("author", "committer", "message", "tree", "url",
+             "comment_count", "verification"),
+            ("author", "committer", "message", "tree", "url",
+             "comment_count", "verification", "pusher")):
         raise ValueError(f"{path} has unexpected key order")
     exp_url = f"{base}/git/commits/{sha}"
     if commit["url"] != exp_url:
@@ -130,6 +135,8 @@ def _compact_item(it, i, ovr, base, co, cr, num):
             c["author"] = _compact_user(v, ovr, f"response[{i}].author")
         elif k == "committer":
             c["committer"] = _compact_user(v, ovr, f"response[{i}].committer")
+        elif k == "pusher":
+            c["pusher"] = _compact_user(v, ovr, f"response[{i}].pusher")
         elif k == "parents":
             c["parents"] = []
             for j, p in enumerate(v):
@@ -164,6 +171,8 @@ def _expand_item(shape, c, base, co, cr, num):
                      "html_url": f"https://github.com/{co}/{cr}/commit/{p['sha']}"}
                     for p in c["parents"]],
     }
+    if "pusher" in c:
+        v["pusher"] = _expand_user(c["pusher"])
     return {k: v[k] for k in ITEM_SHAPES[shape]}
 
 
