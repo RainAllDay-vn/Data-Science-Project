@@ -105,7 +105,7 @@ Trinh Luong Viet}
 \begin{itemize}
     \setlength{\itemsep}{4pt}
     \item Source: public top-PyPI dump (hugovk.dev), ranked by download counts.
-    \item Kept \stat{XX,XXX} packages with metadata (name, URL, stars, \#pulls).
+    \item Kept \stat{7773} packages with metadata (name, URL, stars, \#pulls).
 \end{itemize}
 \end{block}
 \end{column}
@@ -114,7 +114,7 @@ Trinh Luong Viet}
 \begin{itemize}
     \setlength{\itemsep}{4pt}
     \item Extract \texttt{github.com/owner/repo} links from package metadata.
-    \item Clean, deduplicate, normalize $\rightarrow$ \stat{X,XXX} unique repositories for mining.
+    \item Clean, deduplicate, normalize $\rightarrow$ \stat{7,773} unique repositories for mining.
 \end{itemize}
 \end{block}
 \end{column}
@@ -147,7 +147,7 @@ Trinh Luong Viet}
     \item \textbf{PR fetching}: GitHub API, up to 3{,}000 PRs per repository; automatic rate-limit backoff.
     \item \textbf{Issue linking}: scan PR title + body + commit messages with regex \texttt{(\textbackslash w+)\textbackslash s+\#(\textbackslash d+)}; keep only official resolving keywords (\textit{fix(es/ed), close(s/d), resolve(s/d)}).
     \item \textbf{Diff handling}: parse with \texttt{unidiff}; hunks in test paths $\rightarrow$ \texttt{test\_patch}, otherwise $\rightarrow$ gold \texttt{patch}.
-    \item \textbf{Output}: enriched PR logs --- \stat{X,XXX} repositories processed, \stat{X,XXX} PRs collected.
+    \item \textbf{Output}: enriched PR logs --- \stat{7,773} repositories processed, \stat{4.69M} PRs collected.
 \end{itemize}
 \end{frame}
 
@@ -189,7 +189,7 @@ Trinh Luong Viet}
     \setlength{\itemsep}{3pt}
     \item Keep only PRs that are \textbf{merged} with $\geq$1 resolved issue and non-empty patch + problem statement.
     \item Per-repo instance files consolidated, shuffled, \texttt{test\_patch} removed.
-    \item Output: \texttt{SWE\_PRS\_FT\_DATASET.jsonl} --- \stat{XXX} instances.
+    \item Output: \texttt{SWE\_PRS\_FT\_DATASET.jsonl} --- \stat{396K} instances.
 \end{itemize}
 \end{block}
 \end{column}
@@ -243,10 +243,10 @@ Trinh Luong Viet}
 \toprule
 \textbf{Item} & \textbf{Count} \\
 \midrule
-Top PyPI packages & \stat{XX,XXX} \\
-Valid GitHub repositories & \stat{X,XXX} \\
-Pull requests collected & \stat{XXX,XXX} \\
-Task instances (issues + patches) & \stat{XX,XXX} \\
+Top PyPI packages & \stat{ 11,000} \\
+Valid GitHub repositories & \stat{7,773} \\
+Pull requests collected & \stat{4.69M} \\
+Task instances (issues + patches) & \stat{396K} \\
 Positive (issue, function) records & \stat{XX,XXX} \\
 Final train/eval samples & \stat{XX,XXX}/\stat{X,XXX} \\
 \bottomrule
@@ -280,14 +280,14 @@ Final train/eval samples & \stat{XX,XXX}/\stat{X,XXX} \\
 \begin{column}{0.48\textwidth}
 \begin{block}{Issue / Problem Statement Length}
 \begin{center}
-\chartbox{5.6cm}{(Insert chart:\\ token-length distribution)}
+\includegraphics[width=5.6cm]{images/fig5_problem_statement_length_histogram.png}
 \end{center}
 \end{block}
 \end{column}
 \begin{column}{0.48\textwidth}
 \begin{block}{Patch Breadth (files / hunks per PR)}
 \begin{center}
-\chartbox{5.6cm}{(Insert chart:\\ patch-size distribution)}
+\includegraphics[width=5.6cm]{images/fig2_files_per_task_histogram.png}
 \end{center}
 \end{block}
 \end{column}
@@ -311,7 +311,7 @@ Final train/eval samples & \stat{XX,XXX}/\stat{X,XXX} \\
 \begin{itemize}
     \setlength{\itemsep}{6pt}
     \item End-to-end pipeline (6 steps): repo selection $\rightarrow$ PR mining \& issue linking $\rightarrow$ task instances $\rightarrow$ function labels $\rightarrow$ negatives \& filtering.
-    \item Collected \stat{XX,XXX} task instances from \stat{X,XXX} real open-source repositories.
+    \item Collected \stat{396K} task instances from \stat{7,773} real open-source repositories.
     \item Function-level (issue, positive, negative) samples ready for training.
 \end{itemize}
 \end{block}
