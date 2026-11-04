@@ -50,6 +50,12 @@ class HTTP404NotFoundError(GitHubAPIError):
 
     pass
 
+
+class HTTP410GoneError(GitHubAPIError):
+    """Raised when GitHub returns HTTP 410 (resource gone, e.g. deleted issue)"""
+
+    pass
+
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
@@ -213,6 +219,8 @@ class GitHubClient:
             )
         if resp.status_code == 404:
             raise HTTP404NotFoundError(full_url, response=resp)
+        if resp.status_code == 410:
+            raise HTTP410GoneError(full_url, response=resp)
         if resp.status_code == 401:
             raise TokenExpiredOrInvalidError(
                 f"GitHub token is invalid or expired (401 Unauthorized) for {full_url}: {resp.text[:300]}",
@@ -463,7 +471,10 @@ class GitHubClient:
                 )
             except HTTP403ForbiddenError as e:
                 self._wait_for_rate_limit(e.response)
-            except HTTP404NotFoundError:
+            except (HTTP404NotFoundError, HTTP410GoneError):
+                # 404: issue not found; 410: issue deleted (e.g. by author
+                # or by GitHub). Both mean the issue is permanently
+                # unavailable, so skip it instead of crashing the build.
                 return None
 
     def list_issues(

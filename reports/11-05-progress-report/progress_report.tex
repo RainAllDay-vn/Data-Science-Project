@@ -1,0 +1,293 @@
+\documentclass[t, aspectratio=169]{beamer}
+\usepackage[utf8]{vietnam}
+\usepackage{amsthm,amsmath,amssymb}
+\usepackage{lmodern}
+
+\def\slideContentLeftMargin{0.5cm}
+\def\slideContentRightMargin{0.8cm}
+\def\hustHeaderHeight{0.5cm}
+\def\slideContentBotMargin{1.5cm}
+
+\usepackage[blue, 169]{beamerthemeHUST}
+\usetikzlibrary{arrows.meta,positioning,calc}
+
+\renewcommand{\titlePageTitleX}{-0.5cm}
+\renewcommand{\titlePageTitleY}{-0.5cm}
+\renewcommand{\hustTitleAlign}{\alignLeft}
+\renewcommand{\hustSubtitleAlign}{\alignLeft}
+\renewcommand{\hustAuthorAlign}{\alignLeft}
+\renewcommand{\hustInstAlign}{\alignLeft}
+
+\title{BUILDING AN ISSUE-TO-CODE RETRIEVAL DATASET}
+\subtitle{Data Science Project --- Progress Report}
+\author[Cao Van Dong, Luong Ngoc Vu Long, Tran Le Minh]{%
+Cao Van Dong \texorpdfstring{\\}{, }
+Luong Ngoc Vu Long \texorpdfstring{\\}{, }
+Tran Le Minh}
+
+\newcommand{\stat}[1]{\textcolor{red}{\textbf{#1}}}
+\newcommand{\chartbox}[2]{%
+\begin{tikzpicture}
+    \node[draw=gray, dashed, rounded corners, minimum width=#1, minimum height=2.9cm, align=center, text=gray, font=\footnotesize]
+        {#2};
+\end{tikzpicture}}
+
+\begin{document}
+
+\husttitlepage
+
+\resetPageCount
+\showPageNumber
+\useStyleHustFull
+\useThinBar
+\setbeamertemplate{background canvas}{%
+    \includegraphics[width=\paperwidth,height=\paperheight]{hust-blue-169-content-hust-full.png}%
+}
+\setbeamertemplate{background}{\drawHustPageNum}
+
+% -----------------------------------------------------------------------------
+% Slide 1: Problem Introduction
+% -----------------------------------------------------------------------------
+\begin{frame}{1. Problem: Issue-to-Code Function Localization}
+\small
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{block}{Problem Definition}
+\begin{itemize}
+    \setlength{\itemsep}{6pt}
+    \item \textbf{Task}: Supervised issue-to-code retrieval.\\
+    Given an issue report and the repository's code, \textbf{rank existing functions} that may require modification.
+    \item \textbf{Input}: Issue description (title, body, comments) + repository source code.
+    \item \textbf{Output}: Ranked list of candidate production functions.
+    \item \textbf{Goal}: Train an issue-localization model on a self-built dataset from real open-source history.
+\end{itemize}
+\end{block}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{block}{Research Focus}
+\begin{itemize}
+    \setlength{\itemsep}{6pt}
+    \item How does \textbf{issue completeness} affect localization performance?
+    \item How do \textbf{patch-derived labels} and \textbf{data filtering} change model quality?
+    \item \textbf{Approach}: (issue, modified-function, negative-function) triples $\rightarrow$ fine-tune a small CodeBERT-based dual encoder.
+    \item \textbf{Evaluation}: repository-separated splits, MRR, Recall@K, vs.\ BM25 and an unfine-tuned encoder.
+\end{itemize}
+\end{block}
+\end{column}
+\end{columns}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% Slide 2: Pipeline 1/3 - Repository Selection
+% -----------------------------------------------------------------------------
+\begin{frame}{2. Data Collection Pipeline (1/3): Repository Selection}
+\small
+\begin{center}
+\begin{tikzpicture}[node distance=0.55cm, every node/.style={font=\footnotesize},
+    box/.style={draw, rounded corners, fill=blue!8, minimum height=0.85cm, inner sep=5pt, align=center},
+    arrow/.style={-{Stealth[length=2.5mm]}, thick}]
+    \node[box] (pypi) {Top PyPI packages\\ \stat{XX,XXX} items};
+    \node[box, right=of pypi] (parse) {Parse GitHub URLs\\ from package metadata};
+    \node[box, right=of parse] (repos) {Valid GitHub repos\\ \stat{X,XXX}};
+    \draw[arrow] (pypi) -- (parse);
+    \draw[arrow] (parse) -- (repos);
+\end{tikzpicture}
+\end{center}
+\vspace{0.3cm}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{block}{Step 1 --- Top PyPI Packages}
+\begin{itemize}
+    \setlength{\itemsep}{4pt}
+    \item Source: public top-PyPI dump (hugovk.dev), ranked by download counts.
+    \item Kept \stat{XX,XXX} packages with metadata (name, URL, stars, \#pulls).
+\end{itemize}
+\end{block}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{block}{Step 2 --- Valid GitHub Repositories}
+\begin{itemize}
+    \setlength{\itemsep}{4pt}
+    \item Extract \texttt{github.com/owner/repo} links from package metadata.
+    \item Clean, deduplicate, normalize $\rightarrow$ \stat{X,XXX} unique repositories for mining.
+\end{itemize}
+\end{block}
+\end{column}
+\end{columns}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% Slide 3: Pipeline 2/3 - PR Mining & Issue Linking
+% -----------------------------------------------------------------------------
+\begin{frame}{3. Data Collection Pipeline (2/3): PR Mining \& Issue Linking}
+\small
+\begin{center}
+\begin{tikzpicture}[node distance=0.45cm, every node/.style={font=\footnotesize},
+    box/.style={draw, rounded corners, fill=blue!8, minimum height=0.85cm, inner sep=5pt, align=center},
+    arrow/.style={-{Stealth[length=2.5mm]}, thick}]
+    \node[box] (pr) {Fetch closed PRs\\ (newest $\rightarrow$ oldest)};
+    \node[box, right=of pr] (link) {Link resolved issues\\ via keywords};
+    \node[box, right=of link] (diff) {Download PR diff};
+    \node[box, right=of diff] (split) {Split gold patch\\ vs.\ test patch};
+    \draw[arrow] (pr) -- (link);
+    \draw[arrow] (link) -- (diff);
+    \draw[arrow] (diff) -- (split);
+\end{tikzpicture}
+\end{center}
+\vspace{0.3cm}
+\begin{itemize}
+    \setlength{\itemsep}{5pt}
+    \item \textbf{PR fetching}: GitHub API, up to 3{,}000 PRs per repository; automatic rate-limit backoff.
+    \item \textbf{Issue linking}: scan PR title + body + commit messages with regex \texttt{(\textbackslash w+)\textbackslash s+\#(\textbackslash d+)}; keep only official resolving keywords (\textit{fix(es/ed), close(s/d), resolve(s/d)}).
+    \item \textbf{Diff handling}: parse with \texttt{unidiff}; hunks in test paths $\rightarrow$ \texttt{test\_patch}, otherwise $\rightarrow$ gold \texttt{patch}.
+    \item \textbf{Output}: enriched PR logs --- \stat{X,XXX} repositories processed, \stat{X,XXX} PRs collected.
+\end{itemize}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% Slide 4: Pipeline 3/3 - Task Instance Construction
+% -----------------------------------------------------------------------------
+\begin{frame}{4. Data Collection Pipeline (3/3): Task Instance Construction}
+\small
+\begin{center}
+\begin{tikzpicture}[node distance=0.45cm, every node/.style={font=\footnotesize},
+    box/.style={draw, rounded corners, fill=blue!8, minimum height=0.85cm, inner sep=5pt, align=center},
+    arrow/.style={-{Stealth[length=2.5mm]}, thick}]
+    \node[box] (valid) {Validate PR\\ (merged, $\geq$1 issue)};
+    \node[box, right=of valid] (ps) {Build problem\\ statement + hints};
+    \node[box, right=of ps] (check) {Instance validity\\ check};
+    \node[box, right=of check] (out) {Consolidate\\ dataset};
+    \draw[arrow] (valid) -- (ps);
+    \draw[arrow] (ps) -- (check);
+    \draw[arrow] (check) -- (out);
+\end{tikzpicture}
+\end{center}
+\vspace{0.3cm}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{block}{Instance Fields}
+\begin{itemize}
+    \setlength{\itemsep}{3pt}
+    \item \texttt{problem\_statement}: linked issue title + body.
+    \item \texttt{hints\_text}: issue comments posted \textbf{before the first PR commit} (temporal cutoff).
+    \item \texttt{patch}, \texttt{test\_patch}, \texttt{base\_commit}, \texttt{instance\_id}.
+\end{itemize}
+\end{block}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{block}{Filters \& Output}
+\begin{itemize}
+    \setlength{\itemsep}{3pt}
+    \item Keep only PRs that are \textbf{merged} with $\geq$1 resolved issue and non-empty patch + problem statement.
+    \item Per-repo instance files consolidated, shuffled, \texttt{test\_patch} removed.
+    \item Output: \texttt{SWE\_PRS\_FT\_DATASET.jsonl} --- \stat{XXX} instances.
+\end{itemize}
+\end{block}
+\end{column}
+\end{columns}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% Slide 5: Dataset at a Glance
+% -----------------------------------------------------------------------------
+\begin{frame}{5. Collected Data at a Glance}
+\small
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\begin{block}{Key Statistics}
+\begin{tabular}{@{}l r@{}}
+\toprule
+\textbf{Item} & \textbf{Count} \\
+\midrule
+Top PyPI packages & \stat{XX,XXX} \\
+Valid GitHub repositories & \stat{X,XXX} \\
+Repositories with collected PRs & \stat{X,XXX} \\
+Pull requests collected & \stat{XXX,XXX} \\
+Merged PRs with linked issues & \stat{XXX,XXX} \\
+Task instances (final) & \stat{XX,XXX} \\
+\quad of which with test patch & \stat{XX,XXX} \\
+\bottomrule
+\end{tabular}
+\end{block}
+\end{column}
+\begin{column}{0.44\textwidth}
+\begin{block}{Instance Schema}
+\footnotesize
+\texttt{\{\\
+\hspace*{0.3cm}"instance\_id": ...,\\
+\hspace*{0.3cm}"repo": ...,\\
+\hspace*{0.3cm}"base\_commit": ...,\\
+\hspace*{0.3cm}"issue\_numbers": [...],\\
+\hspace*{0.3cm}"patch": ...,\\
+\hspace*{0.3cm}"problem\_statement": ...,\\
+\hspace*{0.3cm}"hints\_text": ...,\\
+\hspace*{0.3cm}"created\_at": ...\\
+\}}
+\end{block}
+\end{column}
+\end{columns}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% Slide 6: Distributions & Data Quality
+% -----------------------------------------------------------------------------
+\begin{frame}{6. Distributions \& Data Quality}
+\small
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{block}{Issue / Problem Statement Length}
+\begin{center}
+\chartbox{5.6cm}{(Insert chart:\\ token-length distribution)}
+\end{center}
+\end{block}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{block}{Patch Breadth (files / hunks per PR)}
+\begin{center}
+\chartbox{5.6cm}{(Insert chart:\\ patch-size distribution)}
+\end{center}
+\end{block}
+\end{column}
+\end{columns}
+\vspace{0.2cm}
+\begin{itemize}
+    \setlength{\itemsep}{3pt}
+    \item \textbf{Quality checks}: duplicate removal, missing issue links, diff parsing failures.
+    \item \textbf{Label reliability}: manual audit of a sample of (issue $\rightarrow$ modified function) relevance labels.
+\end{itemize}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% Slide 7: Summary & Next Steps
+% -----------------------------------------------------------------------------
+\begin{frame}{7. Summary \& Next Steps}
+\small
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{block}{What We Have Done}
+\begin{itemize}
+    \setlength{\itemsep}{6pt}
+    \item End-to-end collection pipeline: repo selection $\rightarrow$ PR mining $\rightarrow$ issue linking $\rightarrow$ task instances.
+    \item Collected \stat{XX,XXX} instances from \stat{X,XXX} real open-source repositories.
+    \item Standardized instance format ready for training-pipeline construction.
+\end{itemize}
+\end{block}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{block}{Next Steps}
+\begin{itemize}
+    \setlength{\itemsep}{6pt}
+    \item \textbf{Filtering}: define URL validity criteria; decide handling of new/deleted functions and files.
+    \item \textbf{Training pipeline}: build (issue, positive, negative) triples; loss with partial credit per module.
+    \item \textbf{Modeling \& eval}: fine-tune CodeBERT dual encoder; MRR / Recall@K vs.\ BM25 baseline.
+\end{itemize}
+\end{block}
+\end{column}
+\end{columns}
+\end{frame}
+
+\setbeamertemplate{background canvas}{}
+\useStyleLogoOnly
+\hustthankyou
+
+\end{document}

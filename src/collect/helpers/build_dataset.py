@@ -13,12 +13,14 @@ try:
         extract_problem_statement_and_hints,
         Repo,
     )
+    from .api_client import TokenExpiredOrInvalidError
 except ImportError:  # running as a standalone script
     from utils import (
         extract_patches,
         extract_problem_statement_and_hints,
         Repo,
     )
+    from api_client import TokenExpiredOrInvalidError
 
 _CONVERSION_DIR = os.path.abspath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "..", "conversion"))
@@ -222,7 +224,20 @@ def main(pr_file: str, output: str, token: Optional[str] = None):
                 if repo_name not in repos:
                     repos[repo_name] = load_repo(repo_name)
                 repo = repos[repo_name]
-                instance = create_instance(repo, pull)
+                try:
+                    instance = create_instance(repo, pull)
+                except TokenExpiredOrInvalidError:
+                    raise
+                except KeyboardInterrupt:
+                    raise
+                except Exception as e:
+                    # A single unusable PR (deleted/hidden issue, unavailable
+                    # diff, ...) must not abort the whole repo build
+                    logger.warning(
+                        f"[{repo_name}] Skipping PR #{pull['number']}: "
+                        f"{type(e).__name__}: {e}"
+                    )
+                    continue
                 if is_valid_instance(instance):
                     # If valid, write to .all output file
                     print(
