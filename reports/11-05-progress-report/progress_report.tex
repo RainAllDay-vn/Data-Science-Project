@@ -19,7 +19,7 @@
 \renewcommand{\hustAuthorAlign}{\alignLeft}
 \renewcommand{\hustInstAlign}{\alignLeft}
 
-\title{BUILDING AN ISSUE-TO-CODE RETRIEVAL MODEL}
+\title{Issue Localization}
 \subtitle{Data Science Project --- Progress Report}
 \author[Cao Van Dong, Luong Ngoc Vu Long, Pham Thanh Phong, Nguyen Ngoc Minh Hieu, Trinh Luong Viet]{%
 Cao Van Dong \texorpdfstring{\\}{, }
@@ -66,25 +66,23 @@ Trinh Luong Viet}
 \small
 \begin{columns}[T]
 \begin{column}{0.48\textwidth}
-\begin{block}{Problem Definition}
+\begin{block}{User Need}
 \begin{itemize}
-    \setlength{\itemsep}{6pt}
-    \item \textbf{Task}: Supervised issue-to-code retrieval.\\
-    Given an issue report and the repository's code, \textbf{rank existing functions} that may require modification.
-    \item \textbf{Input}: Issue description (title, body, comments) + repository source code.
-    \item \textbf{Output}: Ranked list of candidate production functions.
-    \item \textbf{Goal}: Train an issue-localization model on a self-built dataset from real open-source history.
+    \setlength{\itemsep}{5pt}
+    \item \textbf{Users}: developers and contributors investigating issues in Python repositories.
+    \item \textbf{Pain point}: issue reports describe symptoms, but developers must search the code to find where to investigate.
+    \item \textbf{Goal}: help users find relevant existing functions and reduce manual code search.
+    \item \textbf{Deliverable}: a web application, with an extension as a possible integration.
 \end{itemize}
 \end{block}
 \end{column}
 \begin{column}{0.48\textwidth}
-\begin{block}{Research Focus}
+\begin{block}{Data Science Problem}
 \begin{itemize}
-    \setlength{\itemsep}{6pt}
-    \item How does \textbf{issue completeness} affect localization performance?
-    \item How do \textbf{patch-derived labels} and \textbf{data filtering} change model quality?
-    \item \textbf{Approach}: (issue, modified-function, negative-function) triples $\rightarrow$ fine-tune a small CodeBERT-based dual encoder.
-    \item \textbf{Evaluation}: repository-separated splits, MRR, Recall@K, vs.\ BM25 and an unfine-tuned encoder.
+    \setlength{\itemsep}{5pt}
+    \item \textbf{Input}: an issue URL or description and a selected repository revision.
+    \item \textbf{Output}: ranked functions with file paths, line numbers, code previews and source links.
+    \item \textbf{Learning problem}: supervised learning to rank existing functions by their relevance to an issue, using historical issue--function examples with patch-derived labels.
 \end{itemize}
 \end{block}
 \end{column}
@@ -92,7 +90,42 @@ Trinh Luong Viet}
 \end{frame}
 
 % -----------------------------------------------------------------------------
-% Slide 2: Pipeline 1/3 - Repository Selection
+% Proposed application design
+% -----------------------------------------------------------------------------
+\begin{frame}{Proposed Application \& System Design}
+\small
+\vspace*{0.2cm}
+\textbf{User workflow:} select a repository, submit an issue, inspect suggestions, open code.
+\vspace{0.25cm}
+\begin{center}
+\begin{tikzpicture}[
+    box/.style={draw=hustprimary, rounded corners, fill=blue!5,
+        text width=3.45cm, minimum height=0.9cm, align=center,
+        font=\footnotesize, inner sep=4pt},
+    arrow/.style={-{Stealth[length=2.3mm]}, thick, draw=hustprimary}]
+    \node[box] (history) at (0,1.65) {Historical data\\Cleaning \& analysis};
+    \node[box] (model) at (4.2,1.65) {Ranker selection\\Evaluation \& artifacts};
+    \node[box] (parser) at (8.4,1.65) {Repository revision\\Parse Python code};
+    \node[box] (client) at (0,0) {Web interface\\Optional extension};
+    \node[box] (api) at (4.2,0) {Localization API\\Process issue \& rank};
+    \node[box] (index) at (8.4,0) {Function index\\Code \& source locations};
+    \draw[arrow] (history) -- (model);
+    \draw[arrow] (model) -- (api);
+    \draw[arrow] (parser) -- (index);
+    \draw[arrow] (index) -- (api);
+    \draw[<->, >=Stealth, thick, draw=hustprimary] (client) -- (api);
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+    \setlength{\itemsep}{4pt}
+    \item \textbf{Results}: show ranked functions with code previews and links to the selected revision.
+    \item \textbf{Indexing}: prepare code once per revision and reuse it for subsequent issue queries.
+    \item \textbf{Status}: application design is proposed. Current work focuses on the data pipeline.
+\end{itemize}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% Data pipeline: repository selection
 % -----------------------------------------------------------------------------
 \begin{frame}{Data Collection: Selecting Repositories}
 \begin{center}
@@ -105,12 +138,12 @@ Trinh Luong Viet}
 \begin{itemize}
     \setlength{\itemsep}{4pt}
     \item Source: public top-PyPI dump (hugovk.dev), ranked by download counts.
-    \item Kept \stat{7773} packages with metadata (name, URL, stars, \#pulls).
+    \item Started with \stat{11,000} packages and collected metadata, including source links.
 \end{itemize}
 \end{block}
 \end{column}
 \begin{column}{0.48\textwidth}
-\begin{block}{Step 2 --- Valid GitHub Repositories}
+\begin{block}{Step 2 --- GitHub Repository Candidates}
 \begin{itemize}
     \setlength{\itemsep}{4pt}
     \item Extract \texttt{github.com/owner/repo} links from package metadata.
@@ -145,9 +178,9 @@ Trinh Luong Viet}
 \begin{itemize}
     \setlength{\itemsep}{5pt}
     \item \textbf{PR fetching}: GitHub API, up to 3{,}000 PRs per repository; automatic rate-limit backoff.
-    \item \textbf{Issue linking}: scan PR title + body + commit messages with regex \texttt{(\textbackslash w+)\textbackslash s+\#(\textbackslash d+)}; keep only official resolving keywords (\textit{fix(es/ed), close(s/d), resolve(s/d)}).
-    \item \textbf{Diff handling}: parse with \texttt{unidiff}; hunks in test paths $\rightarrow$ \texttt{test\_patch}, otherwise $\rightarrow$ gold \texttt{patch}.
-    \item \textbf{Output}: enriched PR logs --- \stat{7,773} repositories processed, \stat{4.69M} PRs collected.
+    \item \textbf{Issue linking}: search PR titles, descriptions and commit messages for resolving references such as \textit{fixes \#123} or \textit{closes \#123}.
+    \item \textbf{Diff handling}: use \texttt{unidiff} to separate test changes from the production patch.
+    \item \textbf{Output}: \stat{4.69M} PRs collected across the \stat{7,773}-repository mining list.
 \end{itemize}
 \end{frame}
 
@@ -177,9 +210,9 @@ Trinh Luong Viet}
 \begin{block}{Instance Fields}
 \begin{itemize}
     \setlength{\itemsep}{3pt}
-    \item \texttt{problem\_statement}: linked issue title + body.
-    \item \texttt{hints\_text}: issue comments posted \textbf{before the first PR commit} (temporal cutoff).
-    \item \texttt{patch}, \texttt{test\_patch}, \texttt{base\_commit}, \texttt{instance\_id}.
+    \item \textbf{Issue text}: linked issue title and body.
+    \item \textbf{Optional hints}: issue comments from before the first PR commit.
+    \item \textbf{Traceability}: repository, base commit, patches and instance ID.
 \end{itemize}
 \end{block}
 \end{column}
@@ -187,9 +220,9 @@ Trinh Luong Viet}
 \begin{block}{Filters \& Output}
 \begin{itemize}
     \setlength{\itemsep}{3pt}
-    \item Keep only PRs that are \textbf{merged} with $\geq$1 resolved issue and non-empty patch + problem statement.
-    \item Per-repo instance files consolidated, shuffled, \texttt{test\_patch} removed.
-    \item Output: \texttt{SWE\_PRS\_FT\_DATASET.jsonl} --- \stat{396K} instances.
+    \item Keep \textbf{merged} PRs with a linked issue, non-empty patch and issue text.
+    \item Group by repository, shuffle within each repo and remove test patches.
+    \item Output: \stat{396K} issue--patch tasks.
 \end{itemize}
 \end{block}
 \end{column}
@@ -210,9 +243,9 @@ Trinh Luong Viet}
 \small
 \begin{itemize}
     \setlength{\itemsep}{4pt}
-    \item Check out each repository at its \texttt{base\_commit}; extract the project structure.
-    \item Map patch hunks to \textbf{existing functions} in the structure $\rightarrow$ positive (issue, function) pairs.
-    \item Output: per-repo records with function code + relevance rank.
+    \item Reconstruct the code at the base commit and extract Python functions and methods.
+    \item Map patch changes to \textbf{existing functions} to obtain positive (issue, function) examples.
+    \item Retain code and source paths for ranking and navigation in the planned app.
 \end{itemize}
 \end{block}
 \end{column}
@@ -221,9 +254,9 @@ Trinh Luong Viet}
 \small
 \begin{itemize}
     \setlength{\itemsep}{4pt}
-    \item Mine \textbf{negative functions} from the same repository (rank window below the positives).
-    \item Filter: keep positives within a reliable code-rank window; drop parsing failures.
-    \item Output: reranking \texttt{train} / \texttt{eval} samples (issue + candidate function list).
+    \item Score candidate functions with a pretrained code encoder and select challenging negatives from the same repository.
+    \item Apply rank-based filtering to positive examples and candidate negatives.
+    \item Export issue--function candidate lists for ranking experiments.
 \end{itemize}
 \end{block}
 \end{column}
@@ -243,8 +276,8 @@ Trinh Luong Viet}
 \toprule
 \textbf{Item} & \textbf{Count} \\
 \midrule
-Top PyPI packages & \stat{ 11,000} \\
-Valid GitHub repositories & \stat{7,773} \\
+Initial PyPI packages & \stat{11,000} \\
+GitHub repository candidates & \stat{7,773} \\
 Pull requests collected & \stat{4.69M} \\
 Task instances (issues + patches) & \stat{396K} \\
 \bottomrule
@@ -283,7 +316,7 @@ Task instances (issues + patches) & \stat{396K} \\
 \end{block}
 \end{column}
 \begin{column}{0.48\textwidth}
-\begin{block}{Patch Breadth (files / hunks per PR)}
+\begin{block}{Patch Breadth (files per task)}
 \begin{center}
 \includegraphics[width=5.6cm]{images/fig2_files_per_task_histogram.png}
 \end{center}
@@ -293,34 +326,67 @@ Task instances (issues + patches) & \stat{396K} \\
 \vspace{0.2cm}
 \begin{itemize}
     \setlength{\itemsep}{3pt}
-    \item \textbf{Quality checks}: duplicate removal, missing issue links, diff parsing failures.
-    \item \textbf{Label reliability}: manual audit of a sample of (issue $\rightarrow$ modified function) relevance labels.
+    \item \textbf{Issue length}: about 56\% have fewer than 150 words, motivating analysis of missing context.
+    \item \textbf{Patch breadth}: about 59\% touch one or two files, but broader tasks can have multiple targets.
+    \item \textbf{Next checks}: audit label relevance and duplicates, and inspect parsing failures.
 \end{itemize}
 \end{frame}
 
 % -----------------------------------------------------------------------------
-% Slide 7: Summary & Next Steps
+% Evaluation of the data science method and the application
+% -----------------------------------------------------------------------------
+\begin{frame}{Evaluation Plan}
+\small
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{block}{Ranking Quality \& Data Analysis}
+\begin{itemize}
+    \setlength{\itemsep}{5pt}
+    \item \textbf{Comparisons}: BM25 keyword search, pretrained code embeddings and optional fine-tuning.
+    \item \textbf{Measures}: Recall@5 / Recall@10 for target coverage and MRR for the first relevant result.
+    \item \textbf{Data experiments}: compare filtering choices and performance across issue lengths and patch sizes.
+    \item \textbf{Validation}: separate repositories across training, validation and test sets.
+\end{itemize}
+\end{block}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{block}{Application Usefulness}
+\begin{itemize}
+    \setlength{\itemsep}{5pt}
+    \item \textbf{Speed}: measure initial indexing time and query response time separately.
+    \item \textbf{User task}: compare time to find relevant code with ordinary repository search.
+    \item \textbf{Usability}: test issue submission, result inspection and navigation to source code.
+    \item \textbf{Feedback}: collect relevance judgments and review failure cases for later improvements.
+\end{itemize}
+\end{block}
+\end{column}
+\end{columns}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% Progress and application delivery roadmap
 % -----------------------------------------------------------------------------
 \begin{frame}{Summary \& Next Steps}
 \small
 \begin{columns}[T]
 \begin{column}{0.48\textwidth}
-\begin{block}{What We Have Done}
+\begin{block}{Current Progress}
 \begin{itemize}
-    \setlength{\itemsep}{6pt}
-    \item End-to-end pipeline (6 steps): repo selection $\rightarrow$ PR mining \& issue linking $\rightarrow$ task instances $\rightarrow$ function labels $\rightarrow$ negatives \& filtering.
-    \item Collected \stat{396K} task instances from \stat{7,773} real open-source repositories.
-    \item Function-level (issue, positive, negative) samples ready for training.
+    \setlength{\itemsep}{5pt}
+    \item Implemented collection and processing scripts for linked issues, patches and function candidates.
+    \item Reported collection: \stat{396K} task instances, with \stat{7,773} repository candidates in the mining list.
+    \item Initial EDA describes issue lengths and patch breadth. Label auditing and final filtering remain.
 \end{itemize}
 \end{block}
 \end{column}
 \begin{column}{0.48\textwidth}
-\begin{block}{Next Steps}
+\begin{block}{Next Steps \& Final Deliverable}
 \begin{itemize}
-    \setlength{\itemsep}{6pt}
-    \item \textbf{Filtering}: define URL validity criteria; decide handling of new/deleted functions and files.
-    \item \textbf{Training pipeline}: build (issue, positive, negative) triples; loss with partial credit per module.
-    \item \textbf{Modeling \& eval}: fine-tune CodeBERT dual encoder; MRR / Recall@K vs.\ BM25 baseline.
+    \setlength{\itemsep}{4pt}
+    \item \textbf{Data}: finalize filters and labels, including new/deleted functions and addition-only edits.
+    \item \textbf{Ranking}: compare baselines and select a method using held-out repositories.
+    \item \textbf{Application}: build the indexing service, localization API and web interface. Explore an extension integration.
+    \item \textbf{Delivery}: demonstrate issue submission, ranked code results and source navigation, then evaluate with users.
 \end{itemize}
 \end{block}
 \end{column}
