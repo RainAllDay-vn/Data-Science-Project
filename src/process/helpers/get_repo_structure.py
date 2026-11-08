@@ -32,7 +32,7 @@ repo_to_top_folder = {
 
 
 def _safe_rmtree(path):
-    """Safely delete directory trees on Windows, handling read-only git files."""
+    """Safely delete directory trees on Windows, handling read-only git files and long paths."""
     if not os.path.exists(path):
         return
 
@@ -50,6 +50,29 @@ def _safe_rmtree(path):
             shutil.rmtree(path, onerror=_remove_readonly)
     except Exception:
         pass
+
+    if os.path.exists(path):
+        abs_path = os.path.abspath(path)
+        if sys.platform.startswith("win") and not abs_path.startswith("\\\\?\\"):
+            abs_path = "\\\\?\\" + abs_path
+        for root, dirs, files in os.walk(abs_path, topdown=False):
+            for fname in files:
+                fpath = os.path.join(root, fname)
+                try:
+                    os.chmod(fpath, stat.S_IWRITE)
+                    os.unlink(fpath)
+                except Exception:
+                    pass
+            for dname in dirs:
+                dpath = os.path.join(root, dname)
+                try:
+                    os.rmdir(dpath)
+                except Exception:
+                    pass
+        try:
+            os.rmdir(abs_path)
+        except Exception:
+            pass
 
 
 def _get_cache_dir(repo_name, playground_dir):
