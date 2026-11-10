@@ -405,16 +405,16 @@ def find_py_or_non_dict_with_path(d, cond = False):
         for key, value in current_dict.items():
             current_path = path + [key]  
 
-            if key.endswith('.py'):
+            if key.endswith('.py') and isinstance(value, dict) and 'functions' in value:
                 if ('test' not in key.lower() and (('test' not in '/'.join(current_path).lower()) or cond)):
                     file_path = '/'.join(current_path)
                     
-                    for fun in value['functions']:
+                    for fun in value.get('functions', []):
                         func_path = f"{file_path}/{fun['name']}"
                         results[func_path] = f'{func_path}\n' + '\n'.join(fun['text'])
                     
-                    for clas in value['classes']:
-                        for fun in clas['methods']:
+                    for clas in value.get('classes', []):
+                        for fun in clas.get('methods', []):
                             func_path = f"{file_path}/{clas['name']}/{fun['name']}"
                             results[func_path] = f'{func_path}\n' + f'class {clas["name"]}:' + '\n'.join(fun['text'])
                 
@@ -439,7 +439,7 @@ def search_errored_funcs(d, file_name, class_name, func_name, line_number):
             current_path = path + [key]
               
 
-            if key.endswith('.py') and 'test' not in key.lower() and 'test' not in '/'.join(current_path).lower() and (key in file_name if file_name != '' else True):
+            if key.endswith('.py') and isinstance(value, dict) and 'functions' in value and 'test' not in key.lower() and 'test' not in '/'.join(current_path).lower() and (key in file_name if file_name != '' else True):
                 file_path = '/'.join(current_path)
                 
                 for fun in value['functions']:
