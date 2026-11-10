@@ -1,6 +1,7 @@
 import multiprocessing
 import os
 import sys
+import gc
 import argparse
 from tqdm import tqdm
 import pyarrow as pa
@@ -121,6 +122,8 @@ def process_file(args_tuple):
             pq.write_table(table, out_file, compression="zstd")
     except Exception as e:
         print(f"Error processing {in_file}: {e}")
+    finally:
+        gc.collect()
 
 
 def main(args):
@@ -146,7 +149,7 @@ def main(args):
         num_processes = args.num_workers if args.num_workers > 0 else int(os.cpu_count() / 2)
 
         if num_processes > 1 and len(tasks) > 1:
-            with multiprocessing.Pool(processes=num_processes) as pool:
+            with multiprocessing.Pool(processes=num_processes, maxtasksperchild=1) as pool:
                 list(tqdm(pool.imap_unordered(process_file, tasks), total=len(tasks), desc="Processing parquet files"))
         else:
             for task in tqdm(tasks, desc="Processing parquet files"):
