@@ -17,6 +17,18 @@ except ImportError:
 
 PLAYGROUND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data", "playground"))
 
+# 64-bit offset schema to support large repositories without Arrow 2GB offset overflow
+PAIRS_SCHEMA = pa.schema([
+    ("query", pa.large_string()),
+    ("positive_id", pa.large_string()),
+    ("positive_code", pa.large_string()),
+    ("negative_ids", pa.large_list(pa.large_string())),
+    ("negative_codes", pa.large_list(pa.large_string())),
+    ("repo", pa.large_string()),
+    ("base_commit", pa.large_string()),
+    ("instance_id", pa.large_string()),
+])
+
 
 def load_structure(instance, cache=None):
     if cache is not None:
@@ -89,29 +101,26 @@ def process_file(args_tuple):
         print(f"Error reading {in_file}: {e}")
         return
 
-    repo_cache = {}
-    instances_with_codebase = [load_structure(inst, repo_cache) for inst in dataset]
-    instances_with_codebase = [inst for inst in instances_with_codebase if inst is not None]
+    try:
+        repo_cache = {}
+        instances_with_codebase = [load_structure(inst, repo_cache) for inst in dataset]
+        instances_with_codebase = [inst for inst in instances_with_codebase if inst is not None]
 
-    results = [process_instance(inst) for inst in instances_with_codebase]
-    
-    # Flatten the list of lists
-    ds = [item for sublist in results for item in sublist]
-    if ds:
-        ds = Dataset.from_list(ds)
-        ds.to_parquet(out_file)
-    else:
-        table = pa.Table.from_arrays(
-            [pa.array([], type=pa.string()) for _ in range(3)]
-            + [pa.array([], type=pa.list_(pa.string())) for _ in range(2)]
-            + [pa.array([], type=pa.string()) for _ in range(3)],
-            names=[
-                "query", "positive_id", "positive_code",
-                "negative_ids", "negative_codes",
-                "repo", "base_commit", "instance_id"
-            ]
-        )
-        pq.write_table(table, out_file)
+        results = [process_instance(inst) for inst in instances_with_codebase]
+        
+        # Flatten the list of lists
+        ds = [item for sublist in results for item in sublist]
+        if ds:
+            table = pa.Table.from_pylist(ds, schema=PAIRS_SCHEMA)
+            pq.write_table(table, out_file, compression="zstd")
+        else:
+            table = pa.Table.from_arrays(
+                [pa.array([], type=f.type) for f in PAIRS_SCHEMA],
+                schema=PAIRS_SCHEMA,
+            )
+            pq.write_table(table, out_file, compression="zstd")
+    except Exception as e:
+        print(f"Error processing {in_file}: {e}")
 
 
 def main(args):
