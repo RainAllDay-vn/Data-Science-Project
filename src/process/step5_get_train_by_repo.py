@@ -111,17 +111,25 @@ def process_file(args_tuple):
         
         # Flatten the list of lists
         ds = [item for sublist in results for item in sublist]
+        tmp_file = out_file + ".tmp"
         if ds:
             table = pa.Table.from_pylist(ds, schema=PAIRS_SCHEMA)
-            pq.write_table(table, out_file, compression="zstd")
+            pq.write_table(table, tmp_file, compression="zstd")
         else:
             table = pa.Table.from_arrays(
                 [pa.array([], type=f.type) for f in PAIRS_SCHEMA],
                 schema=PAIRS_SCHEMA,
             )
-            pq.write_table(table, out_file, compression="zstd")
+            pq.write_table(table, tmp_file, compression="zstd")
+        os.replace(tmp_file, out_file)
     except Exception as e:
         print(f"Error processing {in_file}: {e}")
+        tmp_file = out_file + ".tmp"
+        if os.path.exists(tmp_file):
+            try:
+                os.remove(tmp_file)
+            except OSError:
+                pass
     finally:
         gc.collect()
 
