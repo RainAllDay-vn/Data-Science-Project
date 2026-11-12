@@ -92,36 +92,43 @@ Trinh Luong Viet}
 % -----------------------------------------------------------------------------
 % Proposed application design
 % -----------------------------------------------------------------------------
-\begin{frame}{Proposed Application \& System Design}
+\begin{frame}{Request Flow}
 \small
-\vspace*{0.2cm}
-\textbf{User workflow:} select a repository, submit an issue, inspect suggestions, open code.
-\vspace{0.25cm}
+\vspace*{0.25cm}
 \begin{center}
 \begin{tikzpicture}[
-    box/.style={draw=hustprimary, rounded corners, fill=blue!5,
-        text width=3.45cm, minimum height=0.9cm, align=center,
+    request/.style={draw=hustprimary, rounded corners, fill=hustprimary!8,
+        text width=2.94cm, minimum height=1.35cm, align=center,
         font=\footnotesize, inner sep=4pt},
-    arrow/.style={-{Stealth[length=2.3mm]}, thick, draw=hustprimary}]
-    \node[box] (history) at (0,1.65) {Historical data\\Cleaning \& analysis};
-    \node[box] (model) at (4.2,1.65) {Ranker selection\\Evaluation \& artifacts};
-    \node[box] (parser) at (8.4,1.65) {Repository revision\\Parse Python code};
-    \node[box] (client) at (0,0) {Web interface\\Optional extension};
-    \node[box] (api) at (4.2,0) {Localization API\\Process issue \& rank};
-    \node[box] (index) at (8.4,0) {Function index\\Code \& source locations};
-    \draw[arrow] (history) -- (model);
-    \draw[arrow] (model) -- (api);
-    \draw[arrow] (parser) -- (index);
-    \draw[arrow] (index) -- (api);
-    \draw[<->, >=Stealth, thick, draw=hustprimary] (client) -- (api);
+    prepared/.style={request, draw=hustprimary!45, fill=white,
+        text width=4.25cm, minimum height=1.05cm},
+    arrow/.style={-{Stealth[length=2.3mm]}, thick, draw=hustprimary},
+    dependency/.style={arrow, draw=hustprimary!65}]
+    \node[request] (submit) at (0,0)
+        {\textbf{Web interface}\\Issue URL or text\\and code revision};
+    \node[request] (index) at (3.56,0)
+        {\textbf{Function index}\\Build or reuse\\for this revision};
+    \node[request] (rank) at (7.12,0)
+        {\textbf{Rank functions}\\Score against\\the issue text};
+    \node[request] (results) at (10.68,0)
+        {\textbf{Ranked results}\\Code previews and\\links to source};
+    \draw[arrow] (submit) -- (index);
+    \draw[arrow] (index) -- (rank);
+    \draw[arrow] (rank) -- (results);
+    \draw[hustprimary!55] ([yshift=0.14cm]index.north west)
+        -- ++(0,0.13) -| ([yshift=0.14cm]rank.north east);
+    \node[font=\footnotesize\bfseries, text=hustprimary] at (5.34,1.2)
+        {Localization API};
+
+    \node[prepared] (ranker) at (7.12,-1.95)
+        {\textbf{Ranking method}\\Selected using historical fixes};
+    \draw[dependency] (ranker.north) -- (rank.south);
 \end{tikzpicture}
 \end{center}
-\begin{itemize}
-    \setlength{\itemsep}{4pt}
-    \item \textbf{Results}: show ranked functions with code previews and links to the selected revision.
-    \item \textbf{Indexing}: prepare code once per revision and reuse it for subsequent issue queries.
-    \item \textbf{Status}: application design is proposed. Current work focuses on the data pipeline.
-\end{itemize}
+\vspace{0.15cm}
+On the first request for a revision, the API parses its Python files and builds the function index.
+Later requests for the same revision reuse it.
+An optional extension can use the same API.
 \end{frame}
 
 % -----------------------------------------------------------------------------
