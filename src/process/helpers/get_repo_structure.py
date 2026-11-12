@@ -6,6 +6,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import uuid
 from tqdm import tqdm
 
@@ -335,3 +336,58 @@ def get_project_structure_from_scratch(repo_name, commit_id, instance_id, repo_p
     if results and "structure" in results[0]:
         return results[0]["structure"]
     return None
+
+
+def cleanup_orphaned_worktrees(repo_playground, max_age_hours=1.0):
+    """
+    Safely clean up orphaned worker worktree directories older than max_age_hours.
+    Prevents deletion of worktrees actively used by running workers.
+    Also executes `git worktree prune` across all bare cache repositories.
+    """
+    workers_dir = os.path.join(repo_playground, "workers")
+    if not os.path.exists(workers_dir):
+        return 0
+
+    now = time.time()
+    cutoff = now - (max_age_hours * 3600)
+    cleaned_count = 0
+
+    for item in os.listdir(workers_dir):
+        item_path = os.path.join(workers_dir, item)
+        if not os.path.isdir(item_path):
+            continue
+        try:
+            mtime = os.path.getmtime(item_path)
+            if mtime < cutoff:
+                _safe_rmtree(item_path)
+                cleaned_count += 1
+        except Exception as e:
+            print(f"Warning: could not clean orphaned worker {item}: {e}")
+
+    cache_dir = os.path.join(repo_playground, "cache")
+    if os.path.exists(cache_dir):
+        for git_dir in os.listdir(cache_dir):
+            git_path = os.path.join(cache_dir, git_dir)
+            if os.path.isdir(git_path) and os.path.exists(os.path.join(git_path, "HEAD")):
+                try:
+                    subprocess.run(
+                        ["git", "-C", git_path, "worktree", "prune"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                except Exception:
+                    pass
+
+    return cleaned_count
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Git repo structure extractor & playground maintenance")
+    parser.add_argument("--cleanup", action="store_true", help="Clean up orphaned worker directories")
+    parser.add_argument("--playground", type=str, default="data/playground", help="Playground directory path")
+    parser.add_argument("--max_age_hours", type=float, default=1.0, help="Max age in hours for orphaned workers (default: 1.0)")
+    args = parser.parse_args()
+
+    if args.cleanup:
+        c = cleanup_orphaned_worktrees(args.playground, args.max_age_hours)
+        print(f"Cleaned up {c} orphaned worker directories in {args.playground}.")

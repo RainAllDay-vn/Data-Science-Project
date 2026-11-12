@@ -283,6 +283,15 @@ def run_tier(tier_name, tier_info, tasks_list, args):
 def main(args):
     os.makedirs(args.output_dir, exist_ok=True)
 
+    # Clean up orphaned worktree directories older than 1 hour from previous aborted runs
+    try:
+        from helpers.get_repo_structure import cleanup_orphaned_worktrees
+        cleaned = cleanup_orphaned_worktrees(PLAYGROUND_DIR, max_age_hours=1.0)
+        if cleaned > 0:
+            print(f"🧹 Cleaned up {cleaned} orphaned worker worktrees in playground.")
+    except Exception:
+        pass
+
     # Single-file mode fallback
     if not os.path.isdir(args.data_path):
         out_file = args.save_file_name
