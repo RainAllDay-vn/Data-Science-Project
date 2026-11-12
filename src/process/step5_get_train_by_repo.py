@@ -23,7 +23,7 @@ try:
 except ImportError:
     TIER_CONFIGS = [
         {"name": "small",  "desc": "<= 5 instances",    "workers": 6, "min": 0,   "max": 5},
-        {"name": "medium", "desc": "6 - 30 instances",   "workers": 4, "min": 6,   "max": 30},
+        {"name": "medium", "desc": "6 - 30 instances",   "workers": 3, "min": 6,   "max": 30},
         {"name": "large",  "desc": "31 - 100 instances", "workers": 1, "min": 31,  "max": 100},
         {"name": "heavy",  "desc": "> 100 instances",   "workers": 1, "min": 101, "max": 9999999},
     ]
@@ -300,6 +300,12 @@ def main(args):
     target_tier = args.tier.lower()
     if target_tier == "all":
         order = ["small", "medium", "large", "heavy"]
+    elif "," in target_tier:
+        order = [t.strip() for t in target_tier.split(",") if t.strip()]
+        for t in order:
+            if t not in tiers:
+                print(f"❌ Error: Tier '{t}' not found. Available tiers: {list(tiers.keys())}")
+                sys.exit(1)
     else:
         if target_tier not in tiers:
             print(f"❌ Error: Tier '{target_tier}' not found. Available tiers: {list(tiers.keys())}")
@@ -331,8 +337,8 @@ def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Step 5: Extract contrastive code pairs grouped by tiers with adaptive concurrency")
-    parser.add_argument('--tier', type=str, default="small", choices=["small", "medium", "large", "heavy", "all"],
-                        help="Tier to execute: small (<=5), medium (6-30), large (31-100), heavy (>100), or all (default: small)")
+    parser.add_argument('--tier', type=str, default="small",
+                        help="Tier to execute: small, medium, large, heavy, comma-separated (e.g. 'small,medium'), or 'all' (default: small)")
     parser.add_argument('--tiers_file', type=str, default="data/repo_tiers.json",
                         help="Path to pre-grouped tiers JSON file (default: data/repo_tiers.json)")
     parser.add_argument('--data_path', type=str, default="data/tasks",

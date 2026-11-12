@@ -19,7 +19,7 @@ TIER_CONFIGS = [
         "desc": "6 - 30 instances",
         "min": 6,
         "max": 30,
-        "workers": 4
+        "workers": 3
     },
     {
         "name": "large",
