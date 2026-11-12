@@ -23,7 +23,7 @@ try:
 except ImportError:
     TIER_CONFIGS = [
         {"name": "small",  "desc": "<= 5 instances",    "workers": 6, "min": 0,   "max": 5},
-        {"name": "medium", "desc": "6 - 30 instances",   "workers": 3, "min": 6,   "max": 30},
+        {"name": "medium", "desc": "6 - 30 instances",   "workers": 5, "min": 6,   "max": 30},
         {"name": "large",  "desc": "31 - 100 instances", "workers": 1, "min": 31,  "max": 100},
         {"name": "heavy",  "desc": "> 100 instances",   "workers": 1, "min": 101, "max": 9999999},
     ]
