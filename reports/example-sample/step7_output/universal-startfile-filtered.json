@@ -1,0 +1,162 @@
+[
+  {
+    "instance_id": "jacebrowning__universal-startfile-9",
+    "repo": "jacebrowning/universal-startfile",
+    "base_commit": "21d62281392b5805e3233d8a3cff74ef7070ffa6",
+    "query": "Raise proper exception for missing files\nEither match the `os.startfile` behavior or raise `FileNotFoundError`.\n",
+    "positive_id": "src/startfile/utils.py/startfile",
+    "positive_code": "src/startfile/utils.py/startfile\ndef startfile(value: Union[str, Path]):\n    value = str(value)\n\n    if \"://\" in value:\n        url = value\n        return webbrowser.open(url)\n\n    path = value\n\n    if platform.system() == \"Darwin\":\n        return startfile_macos(path)\n\n    if platform.system() == \"Windows\":\n        return startfile_windows(path)\n\n    return startfile_linux(path)",
+    "positive_code_score": 200.25,
+    "positive_code_rank": 1,
+    "negative_ids": [
+      "doc_2",
+      "doc_5",
+      "doc_4",
+      "doc_6",
+      "doc_3"
+    ],
+    "negative_codes": [
+      "universal-startfile/scent.py/html_files\ndef html_files(filename):\n    return filename.split('.')[-1] in ['html', 'css', 'js']",
+      "universal-startfile/scent.py/show_notification\ndef show_notification(message, title):\n    \"\"\"Show a user notification.\"\"\"\n    if notify and title:\n        notify(message, title=title, group=Options.group)",
+      "universal-startfile/scent.py/call\ndef call(command, title, retry):\n    \"\"\"Run a command-line program and display the result.\"\"\"\n    if Options.rerun_args:\n        command, title, retry = Options.rerun_args\n        Options.rerun_args = None\n        success = call(command, title, retry)\n        if not success:\n            return False\n\n    print(\"\")\n    print(\"$ %s\" % ' '.join(command))\n    failure = subprocess.call(command)\n\n    if failure and retry:\n        Options.rerun_args = command, title, retry\n\n    return not failure",
+      "universal-startfile/scent.py/show_coverage\ndef show_coverage():\n    \"\"\"Launch the coverage report.\"\"\"\n    if Options.show_coverage:\n        subprocess.call(['make', 'read-coverage'])\n\n    Options.show_coverage = False",
+      "universal-startfile/scent.py/run_targets\ndef run_targets(*args):\n    \"\"\"Run targets for Python.\"\"\"\n    Options.show_coverage = 'coverage' in args\n\n    count = 0\n    for count, (command, title, retry) in enumerate(Options.targets, start=1):\n\n        success = call(command, title, retry)\n        if not success:\n            message = \"✅ \" * (count - 1) + \"❌\"\n            show_notification(message, title)\n\n            return False\n\n    message = \"✅ \" * count\n    title = \"All Targets\"\n    show_notification(message, title)\n    show_coverage()\n\n    return True"
+    ],
+    "negative_code_scores": [
+      89.125,
+      66.125,
+      63.4375,
+      63.1875,
+      19.234375
+    ],
+    "negative_code_rank": [
+      3,
+      4,
+      5,
+      6,
+      7
+    ]
+  },
+  {
+    "instance_id": "jacebrowning__universal-startfile-9",
+    "repo": "jacebrowning/universal-startfile",
+    "base_commit": "21d62281392b5805e3233d8a3cff74ef7070ffa6",
+    "query": "Raise proper exception for missing files\nEither match the `os.startfile` behavior or raise `FileNotFoundError`.\n",
+    "positive_id": "src/startfile/utils.py/startfile_macos",
+    "positive_code": "src/startfile/utils.py/startfile_macos\ndef startfile_macos(path: str):\n    return subprocess.call((\"open\", path))",
+    "positive_code_score": 173.875,
+    "positive_code_rank": 1,
+    "negative_ids": [
+      "doc_2",
+      "doc_5",
+      "doc_4",
+      "doc_6",
+      "doc_3"
+    ],
+    "negative_codes": [
+      "universal-startfile/scent.py/html_files\ndef html_files(filename):\n    return filename.split('.')[-1] in ['html', 'css', 'js']",
+      "universal-startfile/scent.py/show_notification\ndef show_notification(message, title):\n    \"\"\"Show a user notification.\"\"\"\n    if notify and title:\n        notify(message, title=title, group=Options.group)",
+      "universal-startfile/scent.py/call\ndef call(command, title, retry):\n    \"\"\"Run a command-line program and display the result.\"\"\"\n    if Options.rerun_args:\n        command, title, retry = Options.rerun_args\n        Options.rerun_args = None\n        success = call(command, title, retry)\n        if not success:\n            return False\n\n    print(\"\")\n    print(\"$ %s\" % ' '.join(command))\n    failure = subprocess.call(command)\n\n    if failure and retry:\n        Options.rerun_args = command, title, retry\n\n    return not failure",
+      "universal-startfile/scent.py/show_coverage\ndef show_coverage():\n    \"\"\"Launch the coverage report.\"\"\"\n    if Options.show_coverage:\n        subprocess.call(['make', 'read-coverage'])\n\n    Options.show_coverage = False",
+      "universal-startfile/scent.py/run_targets\ndef run_targets(*args):\n    \"\"\"Run targets for Python.\"\"\"\n    Options.show_coverage = 'coverage' in args\n\n    count = 0\n    for count, (command, title, retry) in enumerate(Options.targets, start=1):\n\n        success = call(command, title, retry)\n        if not success:\n            message = \"✅ \" * (count - 1) + \"❌\"\n            show_notification(message, title)\n\n            return False\n\n    message = \"✅ \" * count\n    title = \"All Targets\"\n    show_notification(message, title)\n    show_coverage()\n\n    return True"
+    ],
+    "negative_code_scores": [
+      89.125,
+      66.125,
+      63.4375,
+      63.1875,
+      19.234375
+    ],
+    "negative_code_rank": [
+      3,
+      4,
+      5,
+      6,
+      7
+    ]
+  },
+  {
+    "instance_id": "jacebrowning__universal-startfile-9",
+    "repo": "jacebrowning/universal-startfile",
+    "base_commit": "21d62281392b5805e3233d8a3cff74ef7070ffa6",
+    "query": "Raise proper exception for missing files\nEither match the `os.startfile` behavior or raise `FileNotFoundError`.\n",
+    "positive_id": "src/startfile/utils.py/startfile_linux",
+    "positive_code": "src/startfile/utils.py/startfile_linux\ndef startfile_linux(path: str):\n    return subprocess.call((\"xdg-open\", path))",
+    "positive_code_score": 153.0,
+    "positive_code_rank": 1,
+    "negative_ids": [
+      "doc_2",
+      "doc_5",
+      "doc_4",
+      "doc_6",
+      "doc_3"
+    ],
+    "negative_codes": [
+      "universal-startfile/scent.py/html_files\ndef html_files(filename):\n    return filename.split('.')[-1] in ['html', 'css', 'js']",
+      "universal-startfile/scent.py/show_notification\ndef show_notification(message, title):\n    \"\"\"Show a user notification.\"\"\"\n    if notify and title:\n        notify(message, title=title, group=Options.group)",
+      "universal-startfile/scent.py/call\ndef call(command, title, retry):\n    \"\"\"Run a command-line program and display the result.\"\"\"\n    if Options.rerun_args:\n        command, title, retry = Options.rerun_args\n        Options.rerun_args = None\n        success = call(command, title, retry)\n        if not success:\n            return False\n\n    print(\"\")\n    print(\"$ %s\" % ' '.join(command))\n    failure = subprocess.call(command)\n\n    if failure and retry:\n        Options.rerun_args = command, title, retry\n\n    return not failure",
+      "universal-startfile/scent.py/show_coverage\ndef show_coverage():\n    \"\"\"Launch the coverage report.\"\"\"\n    if Options.show_coverage:\n        subprocess.call(['make', 'read-coverage'])\n\n    Options.show_coverage = False",
+      "universal-startfile/scent.py/run_targets\ndef run_targets(*args):\n    \"\"\"Run targets for Python.\"\"\"\n    Options.show_coverage = 'coverage' in args\n\n    count = 0\n    for count, (command, title, retry) in enumerate(Options.targets, start=1):\n\n        success = call(command, title, retry)\n        if not success:\n            message = \"✅ \" * (count - 1) + \"❌\"\n            show_notification(message, title)\n\n            return False\n\n    message = \"✅ \" * count\n    title = \"All Targets\"\n    show_notification(message, title)\n    show_coverage()\n\n    return True"
+    ],
+    "negative_code_scores": [
+      89.125,
+      66.125,
+      63.4375,
+      63.1875,
+      19.234375
+    ],
+    "negative_code_rank": [
+      3,
+      4,
+      5,
+      6,
+      7
+    ]
+  },
+  {
+    "instance_id": "jacebrowning__universal-startfile-4",
+    "repo": "jacebrowning/universal-startfile",
+    "base_commit": "0bd67b8ea53f281929ce33438e50561c0ddaf6de",
+    "query": "Add a test for opening a temporary text file\n\n",
+    "positive_id": "startfile/utils.py/startfile_macos",
+    "positive_code": "startfile/utils.py/startfile_macos\ndef startfile_macos(path: str):\n    subprocess.call((\"open\", path))",
+    "positive_code_score": 153.625,
+    "positive_code_rank": 0,
+    "negative_ids": [
+      "doc_2",
+      "doc_3",
+      "doc_8",
+      "doc_4",
+      "doc_6",
+      "doc_5",
+      "doc_7"
+    ],
+    "negative_codes": [
+      "startfile/utils.py/startfile_linux\ndef startfile_linux(path: str):\n    return subprocess.call((\"xdg-open\", path))",
+      "universal-startfile/scent.py/python_files\ndef python_files(filename):\n    return filename.endswith('.py') and '.py.' not in filename",
+      "universal-startfile/scent.py/show_coverage\ndef show_coverage():\n    \"\"\"Launch the coverage report.\"\"\"\n    if Options.show_coverage:\n        subprocess.call(['make', 'read-coverage'])\n\n    Options.show_coverage = False",
+      "universal-startfile/scent.py/html_files\ndef html_files(filename):\n    return filename.split('.')[-1] in ['html', 'css', 'js']",
+      "universal-startfile/scent.py/call\ndef call(command, title, retry):\n    \"\"\"Run a command-line program and display the result.\"\"\"\n    if Options.rerun_args:\n        command, title, retry = Options.rerun_args\n        Options.rerun_args = None\n        success = call(command, title, retry)\n        if not success:\n            return False\n\n    print(\"\")\n    print(\"$ %s\" % ' '.join(command))\n    failure = subprocess.call(command)\n\n    if failure and retry:\n        Options.rerun_args = command, title, retry\n\n    return not failure",
+      "universal-startfile/scent.py/run_targets\ndef run_targets(*args):\n    \"\"\"Run targets for Python.\"\"\"\n    Options.show_coverage = 'coverage' in args\n\n    count = 0\n    for count, (command, title, retry) in enumerate(Options.targets, start=1):\n\n        success = call(command, title, retry)\n        if not success:\n            message = \"✅ \" * (count - 1) + \"❌\"\n            show_notification(message, title)\n\n            return False\n\n    message = \"✅ \" * count\n    title = \"All Targets\"\n    show_notification(message, title)\n    show_coverage()\n\n    return True",
+      "universal-startfile/scent.py/show_notification\ndef show_notification(message, title):\n    \"\"\"Show a user notification.\"\"\"\n    if notify and title:\n        notify(message, title=title, group=Options.group)"
+    ],
+    "negative_code_scores": [
+      118.5625,
+      87.875,
+      85.125,
+      82.0625,
+      55.8125,
+      33.625,
+      30.578125
+    ],
+    "negative_code_rank": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ]
+  }
+]

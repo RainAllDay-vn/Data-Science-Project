@@ -1,0 +1,28 @@
+[
+  {
+    "repo": "jacebrowning/universal-startfile",
+    "pull_number": 9,
+    "instance_id": "jacebrowning__universal-startfile-9",
+    "issue_numbers": "[\"1\"]",
+    "base_commit": "21d62281392b5805e3233d8a3cff74ef7070ffa6",
+    "patch": "diff --git a/src/startfile/utils.py b/src/startfile/utils.py\nindex 80e83d9..4dc57ad 100644\n--- a/src/startfile/utils.py\n+++ b/src/startfile/utils.py\n@@ -1,6 +1,6 @@\n import os\n-import platform\n import subprocess\n+import sys\n import webbrowser\n from pathlib import Path\n from typing import Union\n@@ -15,23 +15,37 @@ def startfile(value: Union[str, Path]):\n \n     path = value\n \n-    if platform.system() == \"Darwin\":\n+    if sys.platform == \"darwin\":\n         return startfile_macos(path)\n \n-    if platform.system() == \"Windows\":\n+    if sys.platform == \"win32\":\n         return startfile_windows(path)\n \n     return startfile_linux(path)\n \n \n+def startfile_command(command: str, path: str):\n+    try:\n+        return subprocess.run(\n+            (command, path), capture_output=True, check=True, text=True\n+        )\n+    except subprocess.CalledProcessError as error:\n+        message = (\n+            f\"Unable to use {command}\"\n+            if error.returncode == 127\n+            else f\"Unable to open {path}\"\n+        )\n+        raise FileNotFoundError(message) from error\n+\n+\n+def startfile_linux(path: str):\n+    return startfile_command(\"xdg-open\", path)\n+\n+\n def startfile_macos(path: str):\n-    return subprocess.call((\"open\", path))\n+    return startfile_command(\"open\", path)\n \n \n def startfile_windows(path: str):\n     # pylint: disable=no-member\n     return os.startfile(path)  # type: ignore\n-\n-\n-def startfile_linux(path: str):\n-    return subprocess.call((\"xdg-open\", path))\n",
+    "test_patch": "diff --git a/tests/unit/test_utils.py b/tests/unit/test_utils.py\nindex b99b0b7..d60280f 100644\n--- a/tests/unit/test_utils.py\n+++ b/tests/unit/test_utils.py\n@@ -6,7 +6,7 @@\n \n \n def describe_startfile():\n-    @patch(\"subprocess.call\")\n+    @patch(\"subprocess.run\")\n     @patch(\"os.startfile\", create=True)\n     def with_file(mock_startfile, mock_call, tmp_path, expect):\n         path = tmp_path / \"example.txt\"\n@@ -15,6 +15,14 @@ def with_file(mock_startfile, mock_call, tmp_path, expect):\n         startfile(path)\n         expect(mock_startfile.call_count + mock_call.call_count) == 1\n \n+    @patch(\"subprocess.run\")\n+    @patch(\"os.startfile\", create=True)\n+    def with_non_existing_file(mock_startfile, mock_call, tmp_path, expect):\n+        path = tmp_path / \"does not exist\"\n+\n+        startfile(path)\n+        expect(FileNotFoundError in (mock_startfile.side_effect, mock_call.side_effect))\n+\n     @patch(\"webbrowser.open\")\n     def with_url(mock_open, expect):\n         startfile(\"http://example.com\")\n",
+    "problem_statement": "Raise proper exception for missing files\nEither match the `os.startfile` behavior or raise `FileNotFoundError`.\n",
+    "hints_text": "",
+    "created_at": "2025-10-01T13:55:03Z",
+    "ovr": null
+  },
+  {
+    "repo": "jacebrowning/universal-startfile",
+    "pull_number": 4,
+    "instance_id": "jacebrowning__universal-startfile-4",
+    "issue_numbers": "[\"2\"]",
+    "base_commit": "0bd67b8ea53f281929ce33438e50561c0ddaf6de",
+    "patch": "diff --git a/.github/workflows/main.yml b/.github/workflows/main.yml\nindex e99b550..cdc841d 100644\n--- a/.github/workflows/main.yml\n+++ b/.github/workflows/main.yml\n@@ -8,7 +8,7 @@ jobs:\n     runs-on: ubuntu-latest\n     strategy:\n       matrix:\n-        python-version: [3.7]\n+        python-version: [3.7, 3.8, 3.9]\n \n     steps:\n     - uses: actions/checkout@v2\ndiff --git a/startfile/utils.py b/startfile/utils.py\nindex 8e90737..80e83d9 100644\n--- a/startfile/utils.py\n+++ b/startfile/utils.py\n@@ -25,7 +25,7 @@ def startfile(value: Union[str, Path]):\n \n \n def startfile_macos(path: str):\n-    subprocess.call((\"open\", path))\n+    return subprocess.call((\"open\", path))\n \n \n def startfile_windows(path: str):\n",
+    "test_patch": "diff --git a/startfile/tests/test_utils.py b/startfile/tests/test_utils.py\nindex 5db689c..1387a0a 100644\n--- a/startfile/tests/test_utils.py\n+++ b/startfile/tests/test_utils.py\n@@ -1,8 +1,21 @@\n-# pylint: disable=redefined-outer-name,unused-variable,expression-not-assigned,singleton-comparison,unused-argument\n+# pylint: disable=redefined-outer-name,unused-variable,expression-not-assigned,singleton-comparison\n+\n+from unittest.mock import patch\n \n from startfile import startfile\n \n \n def describe_startfile():\n-    def with_url(expect):\n+    @patch(\"subprocess.call\")\n+    @patch(\"os.startfile\", create=True)\n+    def with_file(mock_startfile, mock_call, tmp_path, expect):\n+        path = tmp_path / \"example.txt\"\n+        path.write_text(\"Hello, world!\")\n+\n+        startfile(path)\n+        expect(mock_startfile.call_count + mock_call.call_count) == 1\n+\n+    @patch(\"webbrowser.open\")\n+    def with_url(mock_open, expect):\n         startfile(\"http://exaple.com\")\n+        expect(mock_open.call_count) == 1\n",
+    "problem_statement": "Add a test for opening a temporary text file\n\n",
+    "hints_text": "",
+    "created_at": "2022-08-15T16:03:11Z",
+    "ovr": null
+  }
+]

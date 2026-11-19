@@ -1,0 +1,21 @@
+{
+  "repository": "sphinx-prompt",
+  "pipeline_funnel": {
+    "step5_input_tasks": 6,
+    "step5_output_candidate_pairs": 4,
+    "step6_output_mined_triples": 4,
+    "step7_output_filtered_instances": 4,
+    "retention_rate_step6_to_step7": "100.0%"
+  },
+  "drive_file_ids": {
+    "step5_output_pairs_file_id": "1yvXngKnNEEGF5st6-UOEM4AdFBGwoQ4D",
+    "step6_output_mined_file_id": "1UY44AV4NgE5eljhRfG1s0thxH3o-s9rx",
+    "step7_output_filtered_file_id": "1tdLwBR8ytG3GrQnZc65E-I23FZ26avMt"
+  },
+  "generated_json_files": [
+    "step5_input_task_instances.json",
+    "step5_output_candidate_pairs.json",
+    "step6_output_mined_triples.json",
+    "step7_output_filtered_dataset.json"
+  ]
+}

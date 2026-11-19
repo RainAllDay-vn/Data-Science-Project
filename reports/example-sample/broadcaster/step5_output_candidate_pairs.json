@@ -1,0 +1,184 @@
+[
+  {
+    "query": "Setup CI\nSo I've actually only used Travis CI in the past, but I'd be up for trying out GitHub Actions in this repo.\r\n\r\nIf anyone's got experiance here, and can provide a quick first pointer on how the GitHub actions file might need to look to start docker-compose, and run the test suite, then that'd be fab. Otherwise I'll try to take a dig sometime.\n",
+    "positive_id": "broadcaster/_base.py/Event/__init__",
+    "positive_code": "broadcaster/_base.py/Event/__init__\nclass Event:    def __init__(self, channel, message):\n        self.channel = channel\n        self.message = message",
+    "negative_ids": [
+      "broadcaster/setup.py/get_version",
+      "broadcaster/setup.py/get_long_description",
+      "broadcaster/setup.py/get_packages",
+      "broadcaster/_backends/kafka.py/KafkaBackend/__init__",
+      "broadcaster/_backends/memory.py/MemoryBackend/__init__",
+      "broadcaster/_backends/postgres.py/PostgresBackend/__init__",
+      "broadcaster/_backends/redis.py/RedisBackend/__init__"
+    ],
+    "negative_codes": [
+      "broadcaster/setup.py/get_version\ndef get_version(package):\n    \"\"\"\n    Return package version as listed in `__version__` in `init.py`.\n    \"\"\"\n    with open(os.path.join(package, \"__init__.py\")) as f:\n        return re.search(\"__version__ = ['\\\"]([^'\\\"]+)['\\\"]\", f.read()).group(1)",
+      "broadcaster/setup.py/get_long_description\ndef get_long_description():\n    \"\"\"\n    Return the README.\n    \"\"\"\n    with open(\"README.md\", encoding=\"utf8\") as f:\n        return f.read()",
+      "broadcaster/setup.py/get_packages\ndef get_packages(package):\n    \"\"\"\n    Return root package and all sub-packages.\n    \"\"\"\n    return [\n        dirpath\n        for dirpath, dirnames, filenames in os.walk(package)\n        if os.path.exists(os.path.join(dirpath, \"__init__.py\"))\n    ]",
+      "broadcaster/_backends/kafka.py/KafkaBackend/__init__\nclass KafkaBackend:    def __init__(self, url: str):\n        self._servers = [urlparse(url).netloc]\n        self._consumer_channels: typing.Set = set()",
+      "broadcaster/_backends/memory.py/MemoryBackend/__init__\nclass MemoryBackend:    def __init__(self, url: str):\n        self._subscribed: typing.Set = set()",
+      "broadcaster/_backends/postgres.py/PostgresBackend/__init__\nclass PostgresBackend:    def __init__(self, url: str):\n        self._url = url",
+      "broadcaster/_backends/redis.py/RedisBackend/__init__\nclass RedisBackend:    def __init__(self, url: str):\n        parsed_url = urlparse(url)\n        self._host = parsed_url.hostname or \"localhost\"\n        self._port = parsed_url.port or 6379"
+    ],
+    "repo": "encode/broadcaster",
+    "base_commit": "6f83395e79a53cb573f893d36d617dde0060eb64",
+    "instance_id": "encode__broadcaster-11"
+  },
+  {
+    "query": "Setup CI\nSo I've actually only used Travis CI in the past, but I'd be up for trying out GitHub Actions in this repo.\r\n\r\nIf anyone's got experiance here, and can provide a quick first pointer on how the GitHub actions file might need to look to start docker-compose, and run the test suite, then that'd be fab. Otherwise I'll try to take a dig sometime.\n",
+    "positive_id": "broadcaster/_base.py/Event/__eq__",
+    "positive_code": "broadcaster/_base.py/Event/__eq__\nclass Event:    def __eq__(self, other):\n        return (\n            isinstance(other, Event)\n            and self.channel == other.channel\n            and self.message == other.message\n        )",
+    "negative_ids": [
+      "broadcaster/setup.py/get_version",
+      "broadcaster/setup.py/get_long_description",
+      "broadcaster/setup.py/get_packages",
+      "broadcaster/_backends/kafka.py/KafkaBackend/__init__",
+      "broadcaster/_backends/memory.py/MemoryBackend/__init__",
+      "broadcaster/_backends/postgres.py/PostgresBackend/__init__",
+      "broadcaster/_backends/redis.py/RedisBackend/__init__"
+    ],
+    "negative_codes": [
+      "broadcaster/setup.py/get_version\ndef get_version(package):\n    \"\"\"\n    Return package version as listed in `__version__` in `init.py`.\n    \"\"\"\n    with open(os.path.join(package, \"__init__.py\")) as f:\n        return re.search(\"__version__ = ['\\\"]([^'\\\"]+)['\\\"]\", f.read()).group(1)",
+      "broadcaster/setup.py/get_long_description\ndef get_long_description():\n    \"\"\"\n    Return the README.\n    \"\"\"\n    with open(\"README.md\", encoding=\"utf8\") as f:\n        return f.read()",
+      "broadcaster/setup.py/get_packages\ndef get_packages(package):\n    \"\"\"\n    Return root package and all sub-packages.\n    \"\"\"\n    return [\n        dirpath\n        for dirpath, dirnames, filenames in os.walk(package)\n        if os.path.exists(os.path.join(dirpath, \"__init__.py\"))\n    ]",
+      "broadcaster/_backends/kafka.py/KafkaBackend/__init__\nclass KafkaBackend:    def __init__(self, url: str):\n        self._servers = [urlparse(url).netloc]\n        self._consumer_channels: typing.Set = set()",
+      "broadcaster/_backends/memory.py/MemoryBackend/__init__\nclass MemoryBackend:    def __init__(self, url: str):\n        self._subscribed: typing.Set = set()",
+      "broadcaster/_backends/postgres.py/PostgresBackend/__init__\nclass PostgresBackend:    def __init__(self, url: str):\n        self._url = url",
+      "broadcaster/_backends/redis.py/RedisBackend/__init__\nclass RedisBackend:    def __init__(self, url: str):\n        parsed_url = urlparse(url)\n        self._host = parsed_url.hostname or \"localhost\"\n        self._port = parsed_url.port or 6379"
+    ],
+    "repo": "encode/broadcaster",
+    "base_commit": "6f83395e79a53cb573f893d36d617dde0060eb64",
+    "instance_id": "encode__broadcaster-11"
+  },
+  {
+    "query": "Setup CI\nSo I've actually only used Travis CI in the past, but I'd be up for trying out GitHub Actions in this repo.\r\n\r\nIf anyone's got experiance here, and can provide a quick first pointer on how the GitHub actions file might need to look to start docker-compose, and run the test suite, then that'd be fab. Otherwise I'll try to take a dig sometime.\n",
+    "positive_id": "broadcaster/_base.py/Event/__repr__",
+    "positive_code": "broadcaster/_base.py/Event/__repr__\nclass Event:    def __repr__(self):\n        return f'Event(channel={self.channel!r}, message={self.message!r})'",
+    "negative_ids": [
+      "broadcaster/setup.py/get_version",
+      "broadcaster/setup.py/get_long_description",
+      "broadcaster/setup.py/get_packages",
+      "broadcaster/_backends/kafka.py/KafkaBackend/__init__",
+      "broadcaster/_backends/memory.py/MemoryBackend/__init__",
+      "broadcaster/_backends/postgres.py/PostgresBackend/__init__",
+      "broadcaster/_backends/redis.py/RedisBackend/__init__"
+    ],
+    "negative_codes": [
+      "broadcaster/setup.py/get_version\ndef get_version(package):\n    \"\"\"\n    Return package version as listed in `__version__` in `init.py`.\n    \"\"\"\n    with open(os.path.join(package, \"__init__.py\")) as f:\n        return re.search(\"__version__ = ['\\\"]([^'\\\"]+)['\\\"]\", f.read()).group(1)",
+      "broadcaster/setup.py/get_long_description\ndef get_long_description():\n    \"\"\"\n    Return the README.\n    \"\"\"\n    with open(\"README.md\", encoding=\"utf8\") as f:\n        return f.read()",
+      "broadcaster/setup.py/get_packages\ndef get_packages(package):\n    \"\"\"\n    Return root package and all sub-packages.\n    \"\"\"\n    return [\n        dirpath\n        for dirpath, dirnames, filenames in os.walk(package)\n        if os.path.exists(os.path.join(dirpath, \"__init__.py\"))\n    ]",
+      "broadcaster/_backends/kafka.py/KafkaBackend/__init__\nclass KafkaBackend:    def __init__(self, url: str):\n        self._servers = [urlparse(url).netloc]\n        self._consumer_channels: typing.Set = set()",
+      "broadcaster/_backends/memory.py/MemoryBackend/__init__\nclass MemoryBackend:    def __init__(self, url: str):\n        self._subscribed: typing.Set = set()",
+      "broadcaster/_backends/postgres.py/PostgresBackend/__init__\nclass PostgresBackend:    def __init__(self, url: str):\n        self._url = url",
+      "broadcaster/_backends/redis.py/RedisBackend/__init__\nclass RedisBackend:    def __init__(self, url: str):\n        parsed_url = urlparse(url)\n        self._host = parsed_url.hostname or \"localhost\"\n        self._port = parsed_url.port or 6379"
+    ],
+    "repo": "encode/broadcaster",
+    "base_commit": "6f83395e79a53cb573f893d36d617dde0060eb64",
+    "instance_id": "encode__broadcaster-11"
+  },
+  {
+    "query": "Setup CI\nSo I've actually only used Travis CI in the past, but I'd be up for trying out GitHub Actions in this repo.\r\n\r\nIf anyone's got experiance here, and can provide a quick first pointer on how the GitHub actions file might need to look to start docker-compose, and run the test suite, then that'd be fab. Otherwise I'll try to take a dig sometime.\n",
+    "positive_id": "broadcaster/_base.py/Broadcast/__init__",
+    "positive_code": "broadcaster/_base.py/Broadcast/__init__\nclass Broadcast:    def __init__(self, url: str):\n        parsed_url = urlparse(url)\n        self._subscribers = {}\n        if parsed_url.scheme == 'redis':\n            from ._backends.redis import RedisBackend\n            self._backend = RedisBackend(url)\n\n        elif parsed_url.scheme in ('postgres', 'postgresql'):\n            from ._backends.postgres import PostgresBackend\n            self._backend = PostgresBackend(url)\n\n        if parsed_url.scheme == 'kafka':\n            from ._backends.kafka import KafkaBackend\n            self._backend = KafkaBackend(url)\n\n        elif parsed_url.scheme == 'memory':\n            from ._backends.memory import MemoryBackend\n            self._backend = MemoryBackend(url)",
+    "negative_ids": [
+      "broadcaster/setup.py/get_version",
+      "broadcaster/setup.py/get_long_description",
+      "broadcaster/setup.py/get_packages",
+      "broadcaster/_backends/kafka.py/KafkaBackend/__init__",
+      "broadcaster/_backends/memory.py/MemoryBackend/__init__",
+      "broadcaster/_backends/postgres.py/PostgresBackend/__init__",
+      "broadcaster/_backends/redis.py/RedisBackend/__init__"
+    ],
+    "negative_codes": [
+      "broadcaster/setup.py/get_version\ndef get_version(package):\n    \"\"\"\n    Return package version as listed in `__version__` in `init.py`.\n    \"\"\"\n    with open(os.path.join(package, \"__init__.py\")) as f:\n        return re.search(\"__version__ = ['\\\"]([^'\\\"]+)['\\\"]\", f.read()).group(1)",
+      "broadcaster/setup.py/get_long_description\ndef get_long_description():\n    \"\"\"\n    Return the README.\n    \"\"\"\n    with open(\"README.md\", encoding=\"utf8\") as f:\n        return f.read()",
+      "broadcaster/setup.py/get_packages\ndef get_packages(package):\n    \"\"\"\n    Return root package and all sub-packages.\n    \"\"\"\n    return [\n        dirpath\n        for dirpath, dirnames, filenames in os.walk(package)\n        if os.path.exists(os.path.join(dirpath, \"__init__.py\"))\n    ]",
+      "broadcaster/_backends/kafka.py/KafkaBackend/__init__\nclass KafkaBackend:    def __init__(self, url: str):\n        self._servers = [urlparse(url).netloc]\n        self._consumer_channels: typing.Set = set()",
+      "broadcaster/_backends/memory.py/MemoryBackend/__init__\nclass MemoryBackend:    def __init__(self, url: str):\n        self._subscribed: typing.Set = set()",
+      "broadcaster/_backends/postgres.py/PostgresBackend/__init__\nclass PostgresBackend:    def __init__(self, url: str):\n        self._url = url",
+      "broadcaster/_backends/redis.py/RedisBackend/__init__\nclass RedisBackend:    def __init__(self, url: str):\n        parsed_url = urlparse(url)\n        self._host = parsed_url.hostname or \"localhost\"\n        self._port = parsed_url.port or 6379"
+    ],
+    "repo": "encode/broadcaster",
+    "base_commit": "6f83395e79a53cb573f893d36d617dde0060eb64",
+    "instance_id": "encode__broadcaster-11"
+  },
+  {
+    "query": "Setup CI\nSo I've actually only used Travis CI in the past, but I'd be up for trying out GitHub Actions in this repo.\r\n\r\nIf anyone's got experiance here, and can provide a quick first pointer on how the GitHub actions file might need to look to start docker-compose, and run the test suite, then that'd be fab. Otherwise I'll try to take a dig sometime.\n",
+    "positive_id": "broadcaster/_base.py/Subscriber/__init__",
+    "positive_code": "broadcaster/_base.py/Subscriber/__init__\nclass Subscriber:    def __init__(self, queue):\n        self._queue = queue",
+    "negative_ids": [
+      "broadcaster/setup.py/get_version",
+      "broadcaster/setup.py/get_long_description",
+      "broadcaster/setup.py/get_packages",
+      "broadcaster/_backends/kafka.py/KafkaBackend/__init__",
+      "broadcaster/_backends/memory.py/MemoryBackend/__init__",
+      "broadcaster/_backends/postgres.py/PostgresBackend/__init__",
+      "broadcaster/_backends/redis.py/RedisBackend/__init__"
+    ],
+    "negative_codes": [
+      "broadcaster/setup.py/get_version\ndef get_version(package):\n    \"\"\"\n    Return package version as listed in `__version__` in `init.py`.\n    \"\"\"\n    with open(os.path.join(package, \"__init__.py\")) as f:\n        return re.search(\"__version__ = ['\\\"]([^'\\\"]+)['\\\"]\", f.read()).group(1)",
+      "broadcaster/setup.py/get_long_description\ndef get_long_description():\n    \"\"\"\n    Return the README.\n    \"\"\"\n    with open(\"README.md\", encoding=\"utf8\") as f:\n        return f.read()",
+      "broadcaster/setup.py/get_packages\ndef get_packages(package):\n    \"\"\"\n    Return root package and all sub-packages.\n    \"\"\"\n    return [\n        dirpath\n        for dirpath, dirnames, filenames in os.walk(package)\n        if os.path.exists(os.path.join(dirpath, \"__init__.py\"))\n    ]",
+      "broadcaster/_backends/kafka.py/KafkaBackend/__init__\nclass KafkaBackend:    def __init__(self, url: str):\n        self._servers = [urlparse(url).netloc]\n        self._consumer_channels: typing.Set = set()",
+      "broadcaster/_backends/memory.py/MemoryBackend/__init__\nclass MemoryBackend:    def __init__(self, url: str):\n        self._subscribed: typing.Set = set()",
+      "broadcaster/_backends/postgres.py/PostgresBackend/__init__\nclass PostgresBackend:    def __init__(self, url: str):\n        self._url = url",
+      "broadcaster/_backends/redis.py/RedisBackend/__init__\nclass RedisBackend:    def __init__(self, url: str):\n        parsed_url = urlparse(url)\n        self._host = parsed_url.hostname or \"localhost\"\n        self._port = parsed_url.port or 6379"
+    ],
+    "repo": "encode/broadcaster",
+    "base_commit": "6f83395e79a53cb573f893d36d617dde0060eb64",
+    "instance_id": "encode__broadcaster-11"
+  },
+  {
+    "query": "Setup CI\nSo I've actually only used Travis CI in the past, but I'd be up for trying out GitHub Actions in this repo.\r\n\r\nIf anyone's got experiance here, and can provide a quick first pointer on how the GitHub actions file might need to look to start docker-compose, and run the test suite, then that'd be fab. Otherwise I'll try to take a dig sometime.\n",
+    "positive_id": "broadcaster/_backends/base.py/BroadcastBackend/__init__",
+    "positive_code": "broadcaster/_backends/base.py/BroadcastBackend/__init__\nclass BroadcastBackend:    def __init__(self, url):\n        raise NotImplementedError()",
+    "negative_ids": [
+      "broadcaster/setup.py/get_version",
+      "broadcaster/setup.py/get_long_description",
+      "broadcaster/setup.py/get_packages",
+      "broadcaster/_backends/kafka.py/KafkaBackend/__init__",
+      "broadcaster/_backends/memory.py/MemoryBackend/__init__",
+      "broadcaster/_backends/postgres.py/PostgresBackend/__init__",
+      "broadcaster/_backends/redis.py/RedisBackend/__init__"
+    ],
+    "negative_codes": [
+      "broadcaster/setup.py/get_version\ndef get_version(package):\n    \"\"\"\n    Return package version as listed in `__version__` in `init.py`.\n    \"\"\"\n    with open(os.path.join(package, \"__init__.py\")) as f:\n        return re.search(\"__version__ = ['\\\"]([^'\\\"]+)['\\\"]\", f.read()).group(1)",
+      "broadcaster/setup.py/get_long_description\ndef get_long_description():\n    \"\"\"\n    Return the README.\n    \"\"\"\n    with open(\"README.md\", encoding=\"utf8\") as f:\n        return f.read()",
+      "broadcaster/setup.py/get_packages\ndef get_packages(package):\n    \"\"\"\n    Return root package and all sub-packages.\n    \"\"\"\n    return [\n        dirpath\n        for dirpath, dirnames, filenames in os.walk(package)\n        if os.path.exists(os.path.join(dirpath, \"__init__.py\"))\n    ]",
+      "broadcaster/_backends/kafka.py/KafkaBackend/__init__\nclass KafkaBackend:    def __init__(self, url: str):\n        self._servers = [urlparse(url).netloc]\n        self._consumer_channels: typing.Set = set()",
+      "broadcaster/_backends/memory.py/MemoryBackend/__init__\nclass MemoryBackend:    def __init__(self, url: str):\n        self._subscribed: typing.Set = set()",
+      "broadcaster/_backends/postgres.py/PostgresBackend/__init__\nclass PostgresBackend:    def __init__(self, url: str):\n        self._url = url",
+      "broadcaster/_backends/redis.py/RedisBackend/__init__\nclass RedisBackend:    def __init__(self, url: str):\n        parsed_url = urlparse(url)\n        self._host = parsed_url.hostname or \"localhost\"\n        self._port = parsed_url.port or 6379"
+    ],
+    "repo": "encode/broadcaster",
+    "base_commit": "6f83395e79a53cb573f893d36d617dde0060eb64",
+    "instance_id": "encode__broadcaster-11"
+  },
+  {
+    "query": "Setup CI\nSo I've actually only used Travis CI in the past, but I'd be up for trying out GitHub Actions in this repo.\r\n\r\nIf anyone's got experiance here, and can provide a quick first pointer on how the GitHub actions file might need to look to start docker-compose, and run the test suite, then that'd be fab. Otherwise I'll try to take a dig sometime.\n",
+    "positive_id": "broadcaster/_backends/postgres.py/PostgresBackend/_listener",
+    "positive_code": "broadcaster/_backends/postgres.py/PostgresBackend/_listener\nclass PostgresBackend:    def _listener(self, *args) -> None:\n        connection, pid, channel, payload = args\n        event = Event(channel=channel, message=payload)\n        self._listen_queue.put_nowait(event)",
+    "negative_ids": [
+      "broadcaster/setup.py/get_version",
+      "broadcaster/setup.py/get_long_description",
+      "broadcaster/setup.py/get_packages",
+      "broadcaster/_backends/kafka.py/KafkaBackend/__init__",
+      "broadcaster/_backends/memory.py/MemoryBackend/__init__",
+      "broadcaster/_backends/postgres.py/PostgresBackend/__init__",
+      "broadcaster/_backends/redis.py/RedisBackend/__init__"
+    ],
+    "negative_codes": [
+      "broadcaster/setup.py/get_version\ndef get_version(package):\n    \"\"\"\n    Return package version as listed in `__version__` in `init.py`.\n    \"\"\"\n    with open(os.path.join(package, \"__init__.py\")) as f:\n        return re.search(\"__version__ = ['\\\"]([^'\\\"]+)['\\\"]\", f.read()).group(1)",
+      "broadcaster/setup.py/get_long_description\ndef get_long_description():\n    \"\"\"\n    Return the README.\n    \"\"\"\n    with open(\"README.md\", encoding=\"utf8\") as f:\n        return f.read()",
+      "broadcaster/setup.py/get_packages\ndef get_packages(package):\n    \"\"\"\n    Return root package and all sub-packages.\n    \"\"\"\n    return [\n        dirpath\n        for dirpath, dirnames, filenames in os.walk(package)\n        if os.path.exists(os.path.join(dirpath, \"__init__.py\"))\n    ]",
+      "broadcaster/_backends/kafka.py/KafkaBackend/__init__\nclass KafkaBackend:    def __init__(self, url: str):\n        self._servers = [urlparse(url).netloc]\n        self._consumer_channels: typing.Set = set()",
+      "broadcaster/_backends/memory.py/MemoryBackend/__init__\nclass MemoryBackend:    def __init__(self, url: str):\n        self._subscribed: typing.Set = set()",
+      "broadcaster/_backends/postgres.py/PostgresBackend/__init__\nclass PostgresBackend:    def __init__(self, url: str):\n        self._url = url",
+      "broadcaster/_backends/redis.py/RedisBackend/__init__\nclass RedisBackend:    def __init__(self, url: str):\n        parsed_url = urlparse(url)\n        self._host = parsed_url.hostname or \"localhost\"\n        self._port = parsed_url.port or 6379"
+    ],
+    "repo": "encode/broadcaster",
+    "base_commit": "6f83395e79a53cb573f893d36d617dde0060eb64",
+    "instance_id": "encode__broadcaster-11"
+  }
+]
