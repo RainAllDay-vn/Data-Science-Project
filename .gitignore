@@ -52,3 +52,6 @@ data/
 !data/.gitignore
 *.log
 STOP_*
+
+tmp/
+
