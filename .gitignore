@@ -11,6 +11,10 @@ build/
 dist/
 .eggs/
 
+# Caches
+.cache/
+.hf_cache/
+
 # Distribution / packaging
 *.egg
 *.whl
@@ -42,3 +46,9 @@ Thumbs.db
 # Latex
 .fdb_latexmk
 .fls
+
+# Data & logs
+data/
+!data/.gitignore
+*.log
+STOP_*
