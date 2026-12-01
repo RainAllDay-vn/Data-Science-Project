@@ -27,7 +27,7 @@ export default function App() {
       <header className="header">
         <h1>Code Locator</h1>
         <p className="subtitle">
-          Paste a GitHub pull request link to list every function in the code it was based on.
+          Paste a GitHub pull request link to see which functions it most likely needs to change.
         </p>
       </header>
 
@@ -36,8 +36,8 @@ export default function App() {
       {loading && (
         <div className="status" role="status">
           <span className="spinner" aria-hidden="true" />
-          Downloading the code and finding functions… The first time for a repository can take a
-          minute.
+          Downloading the code, finding functions and ranking them… The first time for a repository
+          can take a few minutes.
         </div>
       )}
 
@@ -50,7 +50,11 @@ export default function App() {
       {result && (
         <>
           <PrSummary pr={result.pull_request} stats={result.stats} cached={result.cached} />
-          <FunctionList functions={result.functions} />
+          <FunctionList
+            functions={result.functions}
+            total={result.stats.function_count}
+            model={result.model}
+          />
         </>
       )}
     </div>

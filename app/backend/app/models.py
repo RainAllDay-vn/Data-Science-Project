@@ -24,7 +24,7 @@ class PullRequestInfo(BaseModel):
 
 
 class FunctionInfo(BaseModel):
-    id: str = Field(description="Same format as the training data: file.py/Class/method")
+    id: str = Field(description="Same id as the training data (step 5): file.py/Class/method")
     name: str
     class_name: str | None
     file: str
@@ -32,13 +32,14 @@ class FunctionInfo(BaseModel):
     end_line: int
     code: str
     source_url: str
-    # Filled in later, when the AI ranking model is ready.
-    score: float | None = None
+    rank: int = Field(description="1 = most likely to need changing for this PR")
+    score: float = Field(description="Similarity between the PR text and the function (higher = more likely)")
 
 
 class Stats(BaseModel):
     python_files: int
     skipped_files: int
+    test_files_excluded: int = Field(description="Test files are not candidates, same as in training")
     function_count: int
 
 
@@ -46,4 +47,5 @@ class FunctionsResponse(BaseModel):
     pull_request: PullRequestInfo
     stats: Stats
     cached: bool = Field(description="True if this repo version was already downloaded before")
-    functions: list[FunctionInfo]
+    model: str = Field(description="Model that ranked the functions")
+    functions: list[FunctionInfo] = Field(description="The top functions, best first (not all of them)")

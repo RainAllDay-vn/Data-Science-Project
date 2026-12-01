@@ -26,6 +26,10 @@ export default function PrSummary({ pr, stats, cached }) {
           <dt>Skipped files</dt>
           <dd>{stats.skipped_files.toLocaleString()}</dd>
         </div>
+        <div>
+          <dt>Test files left out</dt>
+          <dd>{(stats.test_files_excluded ?? 0).toLocaleString()}</dd>
+        </div>
       </dl>
     </section>
   );
