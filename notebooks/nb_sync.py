@@ -180,7 +180,7 @@ def py_to_notebook(py_text: str, base_nb: dict | None = None) -> dict:
         if orig_cell is not None and orig_cell.get("cell_type") == cell_type:
             metadata = copy.deepcopy(orig_cell.get("metadata", {}))
             orig_src = _normalize_source(orig_cell.get("source"))
-            same_source = body == orig_src
+            same_source = body == orig_src.rstrip("\n")
         else:
             metadata = {}
             same_source = False
@@ -189,7 +189,11 @@ def py_to_notebook(py_text: str, base_nb: dict | None = None) -> dict:
             "id": cell_id,
             "cell_type": cell_type,
             "metadata": metadata,
-            "source": _to_nbformat_source(body),
+            "source": (
+                copy.deepcopy(orig_cell.get("source", []))
+                if orig_cell is not None and same_source
+                else _to_nbformat_source(body)
+            ),
         }
         if cell_type == "code":
             if orig_cell is not None and same_source:
@@ -401,6 +405,7 @@ def watch_directory(
     remote_dir: Path,
     interval: float = 0.5,
     once: bool = False,
+    max_iterations: int | None = None,
 ) -> dict[str, int]:
     """Poll *remote_dir* for .ipynb and .py changes and sync pairs without feedback loops."""
     remote_dir.mkdir(parents=True, exist_ok=True)
@@ -411,23 +416,37 @@ def watch_directory(
         "unchanged": 0,
         "conflict": 0,
     }
+    last_conflicts: dict[str, tuple[str, str | None]] = {}
+    iterations = 0
 
     try:
         while True:
             for ipynb_path in sorted(remote_dir.glob("*.ipynb")):
                 if ipynb_path.name.startswith("."):
                     continue
+                stem = ipynb_path.stem
                 result = sync_notebook_pair(ipynb_path, state_path)
                 counts[result] = counts.get(result, 0) + 1
                 if result == "conflict":
-                    print(
-                        f"[{time.strftime('%H:%M:%S')}] CONFLICT: both {ipynb_path.name} and "
-                        f"{ipynb_path.stem}.py changed; skipping overwrite"
+                    py_path = ipynb_path.with_suffix(".py")
+                    pair = (
+                        _sha256_bytes(ipynb_path.read_bytes()),
+                        _sha256_bytes(py_path.read_bytes()) if py_path.exists() else None,
                     )
-                elif result != "unchanged":
-                    print(f"[{time.strftime('%H:%M:%S')}] {result}: {ipynb_path.stem}")
+                    if last_conflicts.get(stem) != pair:
+                        last_conflicts[stem] = pair
+                        print(
+                            f"[{time.strftime('%H:%M:%S')}] CONFLICT: both {ipynb_path.name} and "
+                            f"{stem}.py changed; resolve with "
+                            f"`python3 notebooks/nb_sync.py sync {stem} --prefer py|ipynb`"
+                        )
+                else:
+                    last_conflicts.pop(stem, None)
+                    if result != "unchanged":
+                        print(f"[{time.strftime('%H:%M:%S')}] {result}: {stem}")
 
-            if once:
+            iterations += 1
+            if once or (max_iterations is not None and iterations >= max_iterations):
                 break
             time.sleep(interval)
     except KeyboardInterrupt:
@@ -451,16 +470,23 @@ def _normalize_local_stem(name: str) -> str:
     return leaf
 
 
-def list_remote_notebooks(runner=subprocess.run) -> list[dict[str, str]]:
+def _run_rclone(cmd: list[str], runner=None) -> subprocess.CompletedProcess:
+    run_fn = runner or subprocess.run
+    try:
+        return run_fn(cmd, check=True, capture_output=True, text=True)
+    except FileNotFoundError as exc:
+        raise RuntimeError("rclone binary not found on PATH") from exc
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "").strip() or "no error output"
+        subcmd = " ".join(cmd[:2])
+        raise RuntimeError(f"{subcmd} failed (exit {exc.returncode}): {detail}") from exc
+
+
+def list_remote_notebooks(runner=None) -> list[dict[str, str]]:
     """List Colab/Jupyter notebooks across ``DEFAULT_REMOTE_DIRS`` via ``rclone lsjson``."""
     notebooks: list[dict[str, str]] = []
     for folder in DEFAULT_REMOTE_DIRS:
-        proc = runner(
-            ["rclone", "lsjson", folder],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
+        proc = _run_rclone(["rclone", "lsjson", folder], runner=runner)
         entries = json.loads(proc.stdout or "[]")
         for item in entries:
             if item.get("IsDir"):
@@ -483,7 +509,7 @@ def list_remote_notebooks(runner=subprocess.run) -> list[dict[str, str]]:
 def pull_notebook(
     name_or_path: str,
     remote_dir: Path,
-    runner=subprocess.run,
+    runner=None,
 ) -> Path:
     """Download a Colab notebook via ``rclone copyto`` and generate .py and .outputs.md."""
     if ":" in name_or_path:
@@ -511,12 +537,7 @@ def pull_notebook(
     tmp_ipynb = remote_dir / f".{stem}.ipynb.tmp_{os.getpid()}"
 
     try:
-        runner(
-            ["rclone", "copyto", remote_path, str(tmp_ipynb)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
+        _run_rclone(["rclone", "copyto", remote_path, str(tmp_ipynb)], runner=runner)
         os.replace(tmp_ipynb, ipynb_path)
     except Exception:
         if tmp_ipynb.exists():
@@ -536,11 +557,42 @@ def pull_notebook(
     return ipynb_path
 
 
+_PREFER_TO_DIRECTION = {
+    None: None,
+    "py": "py_to_ipynb",
+    "ipynb": "ipynb_to_py",
+}
+
+
+def sync_named_notebook(
+    name: str,
+    remote_dir: Path,
+    prefer: str | None = None,
+) -> str:
+    """Sync a local notebook pair by name, optionally resolving conflicts via *prefer*."""
+    stem = _normalize_local_stem(name)
+    ipynb_path = remote_dir / f"{stem}.ipynb"
+    if not ipynb_path.exists():
+        raise FileNotFoundError(f"Local notebook not found: {ipynb_path}")
+    state_path = remote_dir / ".nb_sync_state.json"
+    result = sync_notebook_pair(
+        ipynb_path,
+        state_path,
+        force_direction=_PREFER_TO_DIRECTION[prefer],
+    )
+    if result == "conflict":
+        raise RuntimeError(
+            f"Conflict between {ipynb_path.name} and {stem}.py; pass --prefer py or --prefer ipynb"
+        )
+    return result
+
+
 def push_notebook(
     name: str,
     remote_dir: Path,
-    runner=subprocess.run,
+    runner=None,
     remote_path: str | None = None,
+    prefer: str | None = None,
 ) -> str:
     """Sync pending .py edits into .ipynb and upload to Google Drive via ``rclone copyto``."""
     stem = _normalize_local_stem(name)
@@ -557,18 +609,18 @@ def push_notebook(
             f"No remote Drive path recorded for '{stem}'; pass --remote gdrive:..."
         )
 
-    sync_result = sync_notebook_pair(ipynb_path, state_path)
+    sync_result = sync_notebook_pair(
+        ipynb_path,
+        state_path,
+        force_direction=_PREFER_TO_DIRECTION[prefer],
+    )
     if sync_result == "conflict":
         raise RuntimeError(
-            f"Conflict between {ipynb_path.name} and {stem}.py; resolve locally before pushing"
+            f"Conflict between {ipynb_path.name} and {stem}.py; "
+            f"pass --prefer py (keep local .py) or --prefer ipynb (keep .ipynb)"
         )
 
-    runner(
-        ["rclone", "copyto", str(ipynb_path), target_remote],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+    _run_rclone(["rclone", "copyto", str(ipynb_path), target_remote], runner=runner)
 
     if remote_path and remote_path != entry.get("remote_path"):
         updated_state = load_state(state_path)
@@ -603,6 +655,21 @@ def _build_parser() -> argparse.ArgumentParser:
     p_push = sub.add_parser("push", parents=[common], help="Sync .py edits and upload .ipynb to Google Drive")
     p_push.add_argument("name", help="Local notebook stem or filename")
     p_push.add_argument("--remote", default=None, help="Explicit gdrive: destination path")
+    p_push.add_argument(
+        "--prefer",
+        choices=("py", "ipynb"),
+        default=None,
+        help="Force sync direction if both .ipynb and .py changed",
+    )
+
+    p_sync = sub.add_parser("sync", parents=[common], help="Sync a single local notebook pair")
+    p_sync.add_argument("name", help="Local notebook stem or filename")
+    p_sync.add_argument(
+        "--prefer",
+        choices=("py", "ipynb"),
+        default=None,
+        help="Resolve conflicts by preferring .py or .ipynb",
+    )
 
     p_watch = sub.add_parser("watch", parents=[common], help="Watch local directory for .ipynb <-> .py edits")
     p_watch.add_argument("--interval", type=float, default=0.5, help="Poll interval in seconds")
@@ -615,26 +682,40 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
-    if args.command == "list":
-        rows = list_remote_notebooks()
-        for row in rows:
-            print(f"{row['remote_path']}\t{row['size']} B\t{row['mod_time']}")
-        return 0
+    try:
+        if args.command == "list":
+            rows = list_remote_notebooks()
+            for row in rows:
+                print(f"{row['remote_path']}\t{row['size']} B\t{row['mod_time']}")
+            return 0
 
-    if args.command == "pull":
-        ipynb_path = pull_notebook(args.target, args.dir)
-        stem = ipynb_path.stem
-        print(f"Pulled {ipynb_path} -> {args.dir / f'{stem}.py'}, {args.dir / f'{stem}.outputs.md'}")
-        return 0
+        if args.command == "pull":
+            ipynb_path = pull_notebook(args.target, args.dir)
+            stem = ipynb_path.stem
+            print(f"Pulled {ipynb_path} -> {args.dir / f'{stem}.py'}, {args.dir / f'{stem}.outputs.md'}")
+            return 0
 
-    if args.command == "push":
-        dest = push_notebook(args.name, args.dir, remote_path=args.remote)
-        print(f"Pushed {args.name} -> {dest}")
-        return 0
+        if args.command == "push":
+            dest = push_notebook(
+                args.name,
+                args.dir,
+                remote_path=args.remote,
+                prefer=args.prefer,
+            )
+            print(f"Pushed {args.name} -> {dest}")
+            return 0
 
-    if args.command == "watch":
-        watch_directory(args.dir, interval=args.interval, once=args.once)
-        return 0
+        if args.command == "sync":
+            result = sync_named_notebook(args.name, args.dir, prefer=args.prefer)
+            print(f"{result}: {_normalize_local_stem(args.name)}")
+            return 0
+
+        if args.command == "watch":
+            watch_directory(args.dir, interval=args.interval, once=args.once)
+            return 0
+    except (RuntimeError, ValueError, FileNotFoundError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
     parser.print_help(sys.stderr)
     return 2

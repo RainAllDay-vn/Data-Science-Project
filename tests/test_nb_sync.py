@@ -2,13 +2,16 @@
 
 import base64
 import copy
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -113,6 +116,19 @@ class TestNotebookCodec(unittest.TestCase):
         self.assertEqual("".join(updated["cells"][1]["source"]), "z = 99")
         self.assertEqual(updated["cells"][2]["id"], "code-1")
         self.assertEqual(updated["cells"][2]["outputs"], orig_nb["cells"][1]["outputs"])
+
+    def test_roundtrip_preserves_outputs_when_untouched_cell_ends_with_newline(self) -> None:
+        orig_nb = _sample_notebook()
+        orig_nb["cells"][1]["source"] = ["x = 1\n", "\n"]
+        py_text = notebook_to_py(orig_nb)
+        edited_py = py_text.replace("y = x + 1", "y = x + 5")
+
+        updated = py_to_notebook(edited_py, base_nb=copy.deepcopy(orig_nb))
+
+        untouched = updated["cells"][1]
+        self.assertEqual(untouched["outputs"], orig_nb["cells"][1]["outputs"])
+        self.assertEqual(untouched["execution_count"], 3)
+        self.assertEqual(untouched["source"], ["x = 1\n", "\n"])
 
     def test_render_outputs_md_strips_ansi_truncates_and_extracts_png(self) -> None:
         png_bytes = b"\x89PNG\r\n\x1a\nfakepng"
@@ -262,6 +278,32 @@ class TestLocalWatcherSync(unittest.TestCase):
             self.assertTrue((root / "beta.py").exists())
             self.assertTrue((root / "beta.outputs.md").exists())
 
+    def test_watch_directory_logs_conflict_once_per_distinct_conflict_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ipynb_path = self._write_sample(root, stem="demo")
+            state_path = root / ".nb_sync_state.json"
+            sync_notebook_pair(ipynb_path, state_path)
+
+            nb = json.loads(ipynb_path.read_text(encoding="utf-8"))
+            nb["cells"][2]["source"] = ["y = 'colab'"]
+            ipynb_path.write_text(json.dumps(nb, indent=2), encoding="utf-8")
+
+            py_path = root / "demo.py"
+            py_path.write_text(
+                py_path.read_text(encoding="utf-8").replace("y = x + 1", "y = 'local'"),
+                encoding="utf-8",
+            )
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                counts = watch_directory(root, interval=0.0, max_iterations=3)
+
+            self.assertEqual(counts.get("conflict"), 3)
+            output = buf.getvalue()
+            self.assertEqual(output.count("CONFLICT:"), 1)
+            self.assertIn("sync demo --prefer", output)
+
 
 class TestRcloneCli(unittest.TestCase):
     def _fake_runner_factory(self, remote_files: dict[str, dict]):
@@ -388,6 +430,68 @@ class TestRcloneCli(unittest.TestCase):
             (remote_dir / "unknown.ipynb").write_text(json.dumps(_sample_notebook()), encoding="utf-8")
             with self.assertRaises(ValueError):
                 push_notebook("unknown", remote_dir, runner=runner)
+
+    def test_push_prefer_py_and_cli_sync_resolve_conflict(self) -> None:
+        remote_files = {
+            "gdrive:Data Science/notebooks/tempipynb": {"nb": _sample_notebook()},
+        }
+        runner, _ = self._fake_runner_factory(remote_files)
+        with tempfile.TemporaryDirectory() as tmp:
+            remote_dir = Path(tmp)
+            pull_notebook("tempipynb", remote_dir, runner=runner)
+
+            ipynb_path = remote_dir / "tempipynb.ipynb"
+            nb = json.loads(ipynb_path.read_text(encoding="utf-8"))
+            nb["cells"][2]["source"] = ["y = 'colab'"]
+            ipynb_path.write_text(json.dumps(nb, indent=2), encoding="utf-8")
+
+            py_path = remote_dir / "tempipynb.py"
+            py_path.write_text(
+                py_path.read_text(encoding="utf-8").replace("y = x + 1", "y = 'resolved'"),
+                encoding="utf-8",
+            )
+
+            with self.assertRaises(RuntimeError):
+                push_notebook("tempipynb", remote_dir, runner=runner)
+
+            pushed = push_notebook("tempipynb", remote_dir, runner=runner, prefer="py")
+            self.assertEqual(pushed, "gdrive:Data Science/notebooks/tempipynb")
+            self.assertEqual(
+                "".join(remote_files["gdrive:Data Science/notebooks/tempipynb"]["nb"]["cells"][2]["source"]),
+                "y = 'resolved'\ny",
+            )
+
+            # Create another conflict and resolve locally via `main(["sync", ...])`
+            nb2 = json.loads(ipynb_path.read_text(encoding="utf-8"))
+            nb2["cells"][2]["source"] = ["y = 'colab2'"]
+            ipynb_path.write_text(json.dumps(nb2, indent=2), encoding="utf-8")
+            py_path.write_text(
+                py_path.read_text(encoding="utf-8").replace("y = 'resolved'", "y = 'local2'"),
+                encoding="utf-8",
+            )
+
+            rc = main(["sync", "tempipynb", "--dir", str(remote_dir), "--prefer", "ipynb"])
+            self.assertEqual(rc, 0)
+            self.assertIn("y = 'colab2'", py_path.read_text(encoding="utf-8"))
+
+    def test_rclone_failure_surfaces_stderr_and_main_returns_1(self) -> None:
+        def failing_runner(cmd, check=True, capture_output=False, text=False):
+            raise subprocess.CalledProcessError(
+                returncode=1,
+                cmd=cmd,
+                output="",
+                stderr="ERROR : token expired",
+            )
+
+        with self.assertRaises(RuntimeError) as ctx:
+            list_remote_notebooks(runner=failing_runner)
+        self.assertIn("token expired", str(ctx.exception))
+
+        err_buf = io.StringIO()
+        with mock.patch("notebooks.nb_sync.subprocess.run", side_effect=failing_runner), redirect_stderr(err_buf):
+            rc = main(["list"])
+        self.assertEqual(rc, 1)
+        self.assertIn("token expired", err_buf.getvalue())
 
 
 if __name__ == "__main__":

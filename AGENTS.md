@@ -20,7 +20,7 @@ All Colab notebook access goes through `notebooks/nb_sync.py` and the plain-text
   ```bash
   python3 notebooks/nb_sync.py watch
   ```
-  (Or run `python3 notebooks/nb_sync.py watch --once` for a single sync pass.)
+  (Or run `python3 notebooks/nb_sync.py watch --once` for a single sync pass, or `python3 notebooks/nb_sync.py sync <name> --prefer py|ipynb` if a conflict occurs.)
 - **Push updated notebook back to Google Drive** (automatically syncs any pending `<name>.py` edits into `<name>.ipynb` first, then uploads to the exact Drive path):
   ```bash
   python3 notebooks/nb_sync.py push <name>
