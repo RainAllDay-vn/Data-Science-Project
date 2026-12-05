@@ -21,6 +21,7 @@ dist/
 
 # Jupyter
 .ipynb_checkpoints/
+notebooks/remote/
 
 # Testing / coverage
 .pytest_cache/
@@ -50,6 +51,7 @@ Thumbs.db
 # Data & logs
 data/
 !data/.gitignore
+remote-data/
 *.log
 STOP_*
 
