@@ -2,6 +2,7 @@
 
 import base64
 import copy
+import json
 import os
 import sys
 import tempfile
@@ -14,6 +15,8 @@ from notebooks.nb_sync import (
     notebook_to_py,
     py_to_notebook,
     render_outputs_md,
+    sync_notebook_pair,
+    watch_directory,
 )
 
 
@@ -155,6 +158,103 @@ class TestNotebookCodec(unittest.TestCase):
             self.assertTrue(extracted.exists())
             self.assertEqual(extracted.read_bytes(), png_bytes)
             self.assertIn("demo_assets/cell_0_2.png", md)
+
+
+class TestLocalWatcherSync(unittest.TestCase):
+    def _write_sample(self, directory: Path, stem: str = "demo", nb: dict | None = None) -> Path:
+        path = directory / f"{stem}.ipynb"
+        path.write_text(json.dumps(nb or _sample_notebook(), indent=2), encoding="utf-8")
+        return path
+
+    def test_initial_ipynb_creates_py_and_outputs_and_no_echo_on_second_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ipynb_path = self._write_sample(root)
+            state_path = root / ".nb_sync_state.json"
+
+            first = sync_notebook_pair(ipynb_path, state_path)
+            self.assertEqual(first, "ipynb_to_py")
+            self.assertTrue((root / "demo.py").exists())
+            self.assertTrue((root / "demo.outputs.md").exists())
+
+            second = sync_notebook_pair(ipynb_path, state_path)
+            self.assertEqual(second, "unchanged")
+
+    def test_py_edit_patches_ipynb_without_echo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ipynb_path = self._write_sample(root)
+            state_path = root / ".nb_sync_state.json"
+            sync_notebook_pair(ipynb_path, state_path)
+
+            py_path = root / "demo.py"
+            py_path.write_text(
+                py_path.read_text(encoding="utf-8").replace("y = x + 1", "y = x + 42"),
+                encoding="utf-8",
+            )
+
+            res = sync_notebook_pair(ipynb_path, state_path)
+            self.assertEqual(res, "py_to_ipynb")
+            patched = json.loads(ipynb_path.read_text(encoding="utf-8"))
+            self.assertEqual("".join(patched["cells"][2]["source"]), "y = x + 42\ny")
+            self.assertEqual(patched["cells"][1]["outputs"], _sample_notebook()["cells"][1]["outputs"])
+
+            again = sync_notebook_pair(ipynb_path, state_path)
+            self.assertEqual(again, "unchanged")
+
+    def test_updated_ipynb_regenerates_py_and_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ipynb_path = self._write_sample(root)
+            state_path = root / ".nb_sync_state.json"
+            sync_notebook_pair(ipynb_path, state_path)
+
+            nb = json.loads(ipynb_path.read_text(encoding="utf-8"))
+            nb["cells"][2]["source"] = ["y = x + 777\n", "y"]
+            nb["cells"][2]["outputs"] = [
+                {"output_type": "stream", "name": "stdout", "text": ["fresh colab output\n"]}
+            ]
+            ipynb_path.write_text(json.dumps(nb, indent=2), encoding="utf-8")
+
+            res = sync_notebook_pair(ipynb_path, state_path)
+            self.assertEqual(res, "ipynb_to_py")
+            self.assertIn("y = x + 777", (root / "demo.py").read_text(encoding="utf-8"))
+            self.assertIn("fresh colab output", (root / "demo.outputs.md").read_text(encoding="utf-8"))
+
+    def test_simultaneous_change_returns_conflict_without_clobbering(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ipynb_path = self._write_sample(root)
+            state_path = root / ".nb_sync_state.json"
+            sync_notebook_pair(ipynb_path, state_path)
+
+            nb = json.loads(ipynb_path.read_text(encoding="utf-8"))
+            nb["cells"][2]["source"] = ["y = 'from_colab'"]
+            ipynb_bytes = json.dumps(nb, indent=2).encode("utf-8")
+            ipynb_path.write_bytes(ipynb_bytes)
+
+            py_path = root / "demo.py"
+            py_bytes = py_path.read_text(encoding="utf-8").replace("y = x + 1", "y = 'from_local'").encode("utf-8")
+            py_path.write_bytes(py_bytes)
+
+            res = sync_notebook_pair(ipynb_path, state_path)
+            self.assertEqual(res, "conflict")
+            self.assertEqual(ipynb_path.read_bytes(), ipynb_bytes)
+            self.assertEqual(py_path.read_bytes(), py_bytes)
+
+    def test_watch_directory_once_processes_all_ipynb_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_sample(root, stem="alpha")
+            self._write_sample(root, stem="beta")
+
+            counts = watch_directory(root, once=True)
+
+            self.assertEqual(counts.get("ipynb_to_py"), 2)
+            self.assertTrue((root / "alpha.py").exists())
+            self.assertTrue((root / "alpha.outputs.md").exists())
+            self.assertTrue((root / "beta.py").exists())
+            self.assertTrue((root / "beta.outputs.md").exists())
 
 
 if __name__ == "__main__":

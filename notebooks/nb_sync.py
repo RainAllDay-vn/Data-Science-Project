@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import json
+import os
 import re
 import shutil
+import time
 import uuid
 from pathlib import Path
 
@@ -289,3 +292,139 @@ def render_outputs_md(
         sections.append("_No cell outputs recorded._\n")
 
     return "\n".join(sections)
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp_{os.getpid()}")
+    tmp_path.write_text(text, encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
+def load_state(state_path: Path) -> dict:
+    """Load sync state JSON from *state_path*, returning an empty state if missing."""
+    if not state_path.exists():
+        return {"notebooks": {}}
+    data = json.loads(state_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("notebooks"), dict):
+        return {"notebooks": {}}
+    return data
+
+
+def save_state(state_path: Path, state: dict) -> None:
+    """Atomically persist sync state JSON to *state_path*."""
+    _atomic_write_text(state_path, json.dumps(state, indent=2, sort_keys=True) + "\n")
+
+
+def _write_py_and_outputs(ipynb_path: Path, nb: dict) -> str:
+    stem = ipynb_path.stem
+    py_path = ipynb_path.with_suffix(".py")
+    outputs_path = ipynb_path.with_name(f"{stem}.outputs.md")
+    assets_dir = ipynb_path.with_name(f"{stem}_assets")
+
+    py_text = notebook_to_py(nb)
+    md_text = render_outputs_md(nb, assets_dir=assets_dir, assets_rel_dir=assets_dir.name)
+    _atomic_write_text(py_path, py_text)
+    _atomic_write_text(outputs_path, md_text)
+    return _sha256_bytes(py_path.read_bytes())
+
+
+def sync_notebook_pair(
+    ipynb_path: Path,
+    state_path: Path,
+    force_direction: str | None = None,
+) -> str:
+    """Synchronize one .ipynb file with its .py and .outputs.md pair using SHA-256 hashes."""
+    stem = ipynb_path.stem
+    py_path = ipynb_path.with_suffix(".py")
+    outputs_path = ipynb_path.with_name(f"{stem}.outputs.md")
+    assets_dir = ipynb_path.with_name(f"{stem}_assets")
+
+    state = load_state(state_path)
+    entry = state["notebooks"].setdefault(
+        stem,
+        {"remote_path": None, "ipynb_sha256": None, "py_sha256": None},
+    )
+
+    ipynb_hash = _sha256_bytes(ipynb_path.read_bytes())
+    py_hash = _sha256_bytes(py_path.read_bytes()) if py_path.exists() else None
+    prev_ipynb = entry.get("ipynb_sha256")
+    prev_py = entry.get("py_sha256")
+
+    if force_direction in ("ipynb_to_py", "py_to_ipynb"):
+        direction = force_direction
+    else:
+        ipynb_changed = prev_ipynb is None or ipynb_hash != prev_ipynb
+        py_changed = py_hash is not None and prev_py is not None and py_hash != prev_py
+        if ipynb_changed and py_changed:
+            return "conflict"
+        if py_hash is None or ipynb_changed:
+            direction = "ipynb_to_py"
+        elif py_changed:
+            direction = "py_to_ipynb"
+        else:
+            return "unchanged"
+
+    if direction == "ipynb_to_py":
+        nb = json.loads(ipynb_path.read_text(encoding="utf-8"))
+        new_py_hash = _write_py_and_outputs(ipynb_path, nb)
+        entry["ipynb_sha256"] = ipynb_hash
+        entry["py_sha256"] = new_py_hash
+        save_state(state_path, state)
+        return "ipynb_to_py"
+
+    if direction == "py_to_ipynb" and py_path.exists():
+        base_nb = json.loads(ipynb_path.read_text(encoding="utf-8"))
+        updated_nb = py_to_notebook(py_path.read_text(encoding="utf-8"), base_nb=base_nb)
+        _atomic_write_text(ipynb_path, json.dumps(updated_nb, indent=2, ensure_ascii=False) + "\n")
+        md_text = render_outputs_md(updated_nb, assets_dir=assets_dir, assets_rel_dir=assets_dir.name)
+        _atomic_write_text(outputs_path, md_text)
+        entry["ipynb_sha256"] = _sha256_bytes(ipynb_path.read_bytes())
+        entry["py_sha256"] = py_hash
+        save_state(state_path, state)
+        return "py_to_ipynb"
+
+    return "unchanged"
+
+
+def watch_directory(
+    remote_dir: Path,
+    interval: float = 0.5,
+    once: bool = False,
+) -> dict[str, int]:
+    """Poll *remote_dir* for .ipynb and .py changes and sync pairs without feedback loops."""
+    remote_dir.mkdir(parents=True, exist_ok=True)
+    state_path = remote_dir / ".nb_sync_state.json"
+    counts: dict[str, int] = {
+        "ipynb_to_py": 0,
+        "py_to_ipynb": 0,
+        "unchanged": 0,
+        "conflict": 0,
+    }
+
+    try:
+        while True:
+            for ipynb_path in sorted(remote_dir.glob("*.ipynb")):
+                if ipynb_path.name.startswith("."):
+                    continue
+                result = sync_notebook_pair(ipynb_path, state_path)
+                counts[result] = counts.get(result, 0) + 1
+                if result == "conflict":
+                    print(
+                        f"[{time.strftime('%H:%M:%S')}] CONFLICT: both {ipynb_path.name} and "
+                        f"{ipynb_path.stem}.py changed; skipping overwrite"
+                    )
+                elif result != "unchanged":
+                    print(f"[{time.strftime('%H:%M:%S')}] {result}: {ipynb_path.stem}")
+
+            if once:
+                break
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        pass
+
+    return counts
