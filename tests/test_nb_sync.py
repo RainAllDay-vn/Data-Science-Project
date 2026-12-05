@@ -4,6 +4,7 @@ import base64
 import copy
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,7 +13,12 @@ from pathlib import Path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from notebooks.nb_sync import (
+    list_remote_notebooks,
+    load_state,
+    main,
     notebook_to_py,
+    pull_notebook,
+    push_notebook,
     py_to_notebook,
     render_outputs_md,
     sync_notebook_pair,
@@ -255,6 +261,133 @@ class TestLocalWatcherSync(unittest.TestCase):
             self.assertTrue((root / "alpha.outputs.md").exists())
             self.assertTrue((root / "beta.py").exists())
             self.assertTrue((root / "beta.outputs.md").exists())
+
+
+class TestRcloneCli(unittest.TestCase):
+    def _fake_runner_factory(self, remote_files: dict[str, dict]):
+        calls: list[list[str]] = []
+
+        def runner(cmd, check=True, capture_output=False, text=False):
+            calls.append(list(cmd))
+            sub = cmd[1]
+            if sub == "lsjson":
+                folder = cmd[2].rstrip("/")
+                items = []
+                for rpath, meta in remote_files.items():
+                    parent, _, name = rpath.rpartition("/")
+                    if parent == folder:
+                        items.append(
+                            {
+                                "Path": name,
+                                "Name": name,
+                                "Size": len(json.dumps(meta["nb"])),
+                                "ModTime": meta.get("mod_time", "2026-12-05T14:59:46Z"),
+                                "IsDir": False,
+                                "MimeType": meta.get("mime_type", "application/vnd.google.colaboratory"),
+                            }
+                        )
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(items), stderr="")
+
+            if sub == "copyto":
+                src, dst = cmd[2], cmd[3]
+                if src in remote_files:
+                    Path(dst).write_text(json.dumps(remote_files[src]["nb"], indent=2), encoding="utf-8")
+                elif Path(src).exists():
+                    remote_files[dst] = {
+                        "nb": json.loads(Path(src).read_text(encoding="utf-8")),
+                        "mime_type": "application/vnd.google.colaboratory",
+                    }
+                else:
+                    raise subprocess.CalledProcessError(1, cmd, stderr="not found")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            raise AssertionError(f"Unexpected rclone subcommand: {cmd}")
+
+        return runner, calls
+
+    def test_list_remote_notebooks_parses_rclone_lsjson(self) -> None:
+        runner, _ = self._fake_runner_factory(
+            {
+                "gdrive:Data Science/notebooks/tempipynb": {"nb": _sample_notebook()},
+                "gdrive:Colab Notebooks/Untitled0.ipynb": {"nb": _sample_notebook()},
+            }
+        )
+        rows = list_remote_notebooks(runner=runner)
+        paths = {r["remote_path"] for r in rows}
+        self.assertEqual(
+            paths,
+            {
+                "gdrive:Data Science/notebooks/tempipynb",
+                "gdrive:Colab Notebooks/Untitled0.ipynb",
+            },
+        )
+        first = rows[0]
+        self.assertIn("name", first)
+        self.assertIn("size", first)
+        self.assertIn("mod_time", first)
+        self.assertIn("mime_type", first)
+
+    def test_pull_extensionless_and_suffixed_notebooks(self) -> None:
+        runner, _ = self._fake_runner_factory(
+            {
+                "gdrive:Data Science/notebooks/tempipynb": {"nb": _sample_notebook()},
+                "gdrive:Colab Notebooks/Untitled0.ipynb": {"nb": _sample_notebook()},
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            remote_dir = Path(tmp)
+
+            p1 = pull_notebook("tempipynb", remote_dir, runner=runner)
+            self.assertEqual(p1, remote_dir / "tempipynb.ipynb")
+            self.assertTrue((remote_dir / "tempipynb.py").exists())
+            self.assertTrue((remote_dir / "tempipynb.outputs.md").exists())
+
+            p2 = pull_notebook("gdrive:Colab Notebooks/Untitled0.ipynb", remote_dir, runner=runner)
+            self.assertEqual(p2, remote_dir / "Untitled0.ipynb")
+            self.assertTrue((remote_dir / "Untitled0.py").exists())
+            self.assertTrue((remote_dir / "Untitled0.outputs.md").exists())
+
+            state = load_state(remote_dir / ".nb_sync_state.json")
+            self.assertEqual(
+                state["notebooks"]["tempipynb"]["remote_path"],
+                "gdrive:Data Science/notebooks/tempipynb",
+            )
+            self.assertEqual(
+                state["notebooks"]["Untitled0"]["remote_path"],
+                "gdrive:Colab Notebooks/Untitled0.ipynb",
+            )
+
+    def test_push_syncs_pending_py_edits_then_uploads_to_exact_remote_path(self) -> None:
+        remote_files = {
+            "gdrive:Data Science/notebooks/tempipynb": {"nb": _sample_notebook()},
+        }
+        runner, calls = self._fake_runner_factory(remote_files)
+        with tempfile.TemporaryDirectory() as tmp:
+            remote_dir = Path(tmp)
+            pull_notebook("tempipynb", remote_dir, runner=runner)
+
+            py_path = remote_dir / "tempipynb.py"
+            py_path.write_text(
+                py_path.read_text(encoding="utf-8").replace("y = x + 1", "y = x + 999"),
+                encoding="utf-8",
+            )
+
+            pushed_to = push_notebook("tempipynb", remote_dir, runner=runner)
+            self.assertEqual(pushed_to, "gdrive:Data Science/notebooks/tempipynb")
+            uploaded_nb = remote_files["gdrive:Data Science/notebooks/tempipynb"]["nb"]
+            self.assertEqual("".join(uploaded_nb["cells"][2]["source"]), "y = x + 999\ny")
+            self.assertEqual(
+                calls[-1][:4],
+                ["rclone", "copyto", str(remote_dir / "tempipynb.ipynb"), "gdrive:Data Science/notebooks/tempipynb"],
+            )
+
+    def test_push_raises_when_remote_path_unknown(self) -> None:
+        runner, _ = self._fake_runner_factory({})
+        with tempfile.TemporaryDirectory() as tmp:
+            remote_dir = Path(tmp)
+            (remote_dir / "unknown.ipynb").write_text(json.dumps(_sample_notebook()), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                push_notebook("unknown", remote_dir, runner=runner)
 
 
 if __name__ == "__main__":
