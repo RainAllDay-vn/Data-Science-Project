@@ -1,0 +1,5 @@
+[tool.basedpyright]
+ignore = ["notebooks/*.py"]
+
+[tool.ruff]
+extend-exclude = ["notebooks/*.py"]
