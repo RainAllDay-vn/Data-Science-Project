@@ -18,12 +18,13 @@ from fastapi import FastAPI, HTTPException
 from fastapi.concurrency import run_in_threadpool
 import numpy as np
 
-from .github import GitHubError, download_snapshot, get_pull_request, parse_pr_url
-from .models import FunctionInfo, FunctionsRequest, FunctionsResponse, PullRequestInfo, Stats
-from .parser import extract_functions, top_folder_for
-from . import ranker
+# Load .env before our modules, which read settings (GITHUB_TOKEN, RANKER_MODEL) from it
+load_dotenv(find_dotenv())
 
-load_dotenv(find_dotenv())  # picks up GITHUB_TOKEN from app/backend/.env or the project .env
+from .github import GitHubError, download_snapshot, get_pull_request, parse_pr_url  # noqa: E402
+from .models import FunctionInfo, FunctionsRequest, FunctionsResponse, PullRequestInfo, Stats  # noqa: E402
+from .parser import extract_functions, top_folder_for  # noqa: E402
+from . import ranker  # noqa: E402
 
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache"
 # Bump when the cached format or the function rules change, so old results are ignored

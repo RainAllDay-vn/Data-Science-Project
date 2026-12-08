@@ -1,6 +1,6 @@
 """Rank functions by how likely they are to need changing for a pull request.
 
-Placeholder until our own model is trained: the pre-trained CodeRankEmbed model,
+Uses our fine-tuned CodeRankEmbed (or the pre-trained one, see MODEL_NAME),
 loaded and used exactly like step 6 does (src/process/step6_repo_negative_mining.py):
 same model class, same query prefix, same normalized embeddings and dot-product score.
 """
@@ -8,6 +8,7 @@ same model class, same query prefix, same normalized embeddings and dot-product 
 import contextlib
 import io
 import logging
+import os
 import threading
 
 import numpy as np
@@ -16,7 +17,9 @@ from . import parser  # noqa: F401  (puts src/process on sys.path)
 
 log = logging.getLogger(__name__)
 
-MODEL_NAME = "cornstack/CodeRankEmbed"
+# Our fine-tuned CodeRankEmbed. Set RANKER_MODEL=cornstack/CodeRankEmbed (e.g. in .env)
+# to compare with the pre-trained model. Both use the same prefix and scoring.
+MODEL_NAME = os.getenv("RANKER_MODEL", "donggcao18/swerankembed-small-neg8")
 # Same prefix as step 6; the model card says queries must start with it.
 QUERY_PREFIX = "Represent this query for searching relevant code: "
 
@@ -26,6 +29,22 @@ _lock = threading.Lock()  # one model, one GPU: encode one request at a time
 
 class RankerUnavailable(RuntimeError):
     pass
+
+
+def _download(model_name: str) -> str:
+    """Download the model files and return the local folder.
+
+    Loading from a folder is needed for models saved as model.safetensors only
+    (like our fine-tuned one): when loading straight from the Hub, CodeRankEmbed's
+    own loading code only looks for pytorch_model.bin and says the model was not found.
+    Training-only files (optimizer state etc.) are skipped.
+    """
+    from huggingface_hub import snapshot_download
+
+    return snapshot_download(
+        model_name,
+        ignore_patterns=["*.pt", "training_args.bin", "trainer_state.json", "rng_state*", "README.md"],
+    )
 
 
 def _get_retriever():
@@ -43,7 +62,7 @@ def _get_retriever():
         # not UTF-8. Capture its messages and log them instead.
         captured = io.StringIO()
         with contextlib.redirect_stdout(captured):
-            _retriever = CachedRetrieverInference(model_name=MODEL_NAME)
+            _retriever = CachedRetrieverInference(model_name=_download(MODEL_NAME))
         for line in captured.getvalue().splitlines():
             log.info(line.encode("ascii", "replace").decode())
     return _retriever

@@ -1,7 +1,7 @@
 # Code Locator web app
 
 Paste a GitHub pull request link and get the 10 Python functions most likely to need changing, ranked by an AI model.
-For now the model is the pre-trained [CodeRankEmbed](https://huggingface.co/nomic-ai/CodeRankEmbed); our own fine-tuned model will replace it later.
+The model is our fine-tuned [swerankembed-small-neg8](https://huggingface.co/donggcao18/swerankembed-small-neg8), a fine-tuned [CodeRankEmbed](https://huggingface.co/nomic-ai/CodeRankEmbed).
 
 ```
 React page (port 5173)  ──POST /api/functions──►  FastAPI (port 8000)
@@ -76,4 +76,4 @@ cd app/backend
 - **Functions:** each function's `model_text`, the text step 5 builds (`id` line + code). It stays on the server.
 - **Score:** cosine similarity of the normalized embeddings. The top `TOP_K = 10` (in `main.py`) are returned with `rank` and `score`.
 
-To switch to our own model later, change `MODEL_NAME` in `ranker.py`. The frontend and the API stay the same.
+To use another model with the same format, set `RANKER_MODEL` in `backend/.env`, e.g. `RANKER_MODEL=cornstack/CodeRankEmbed` for the pre-trained model, and restart the backend. Embeddings are cached per model, so switching back and forth is fast after the first search.
