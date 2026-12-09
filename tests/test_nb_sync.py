@@ -24,7 +24,7 @@ from notebooks.nb_sync import (
     push_notebook,
     py_to_notebook,
     render_outputs_md,
-    run_notebook,
+    sync_named_notebook,
     sync_notebook_pair,
     watch_directory,
 )
@@ -495,251 +495,26 @@ class TestRcloneCli(unittest.TestCase):
         self.assertIn("token expired", err_buf.getvalue())
 
 
-class TestColabRunCli(unittest.TestCase):
-    def test_run_ephemeral_session_syncs_py_executes_and_ingests_outputs(self) -> None:
-        png_bytes = b"\x89PNG\r\n\x1a\ncolabplot"
-        png_b64 = base64.b64encode(png_bytes).decode("ascii")
-
-        with tempfile.TemporaryDirectory() as tmp:
-            remote_dir = Path(tmp)
-            ipynb_path = remote_dir / "demo.ipynb"
-            ipynb_path.write_text(json.dumps(_sample_notebook(), indent=2), encoding="utf-8")
-            state_path = remote_dir / ".nb_sync_state.json"
-            sync_notebook_pair(ipynb_path, state_path)
-
-            py_path = remote_dir / "demo.py"
-            py_path.write_text(
-                py_path.read_text(encoding="utf-8").replace("y = x + 1", "y = x + 50"),
-                encoding="utf-8",
-            )
-
-            calls: list[list[str]] = []
-            seen_source_at_exec: list[str] = []
-
-            def fake_colab(cmd, check=False, capture_output=False, text=False):
-                calls.append(list(cmd))
-                sub = cmd[1]
-                if sub in ("new", "stop"):
-                    return subprocess.CompletedProcess(cmd, 0)
-                if sub == "exec":
-                    file_idx = cmd.index("-f") + 1
-                    exec_ipynb = Path(cmd[file_idx])
-                    nb = json.loads(exec_ipynb.read_text(encoding="utf-8"))
-                    seen_source_at_exec.append("".join(nb["cells"][2]["source"]))
-                    nb["cells"][2]["outputs"] = [
-                        {"output_type": "stream", "name": "stdout", "text": ["colab gpu ok\n"]},
-                        {
-                            "output_type": "display_data",
-                            "data": {"image/png": png_b64, "text/plain": ["<Figure>"]},
-                            "metadata": {},
-                        },
-                    ]
-                    out_path = exec_ipynb.with_name(f"{exec_ipynb.stem}_output.ipynb")
-                    out_path.write_text(json.dumps(nb, indent=2), encoding="utf-8")
-                    return subprocess.CompletedProcess(cmd, 0)
-                raise AssertionError(f"Unexpected colab command: {cmd}")
-
-            with mock.patch("notebooks.nb_sync.resolve_colab_bin", return_value="/usr/local/bin/colab"):
-                out_ipynb, rc = run_notebook(
-                    "demo",
-                    remote_dir,
-                    gpu="T4",
-                    timeout=120.0,
-                    env_vars=["FOO=bar"],
-                    colab_runner=fake_colab,
-                )
-
-            self.assertEqual(rc, 0)
-            self.assertEqual(out_ipynb, ipynb_path)
-            self.assertEqual(seen_source_at_exec, ["y = x + 50\ny"])
-            self.assertEqual([c[1] for c in calls], ["new", "exec", "stop"])
-            self.assertIn("--gpu", calls[0])
-            self.assertIn("T4", calls[0])
-            self.assertIn("--timeout", calls[1])
-            self.assertIn("120.0", calls[1])
-            self.assertIn("--env", calls[1])
-            self.assertIn("FOO=bar", calls[1])
-
-            self.assertFalse((remote_dir / "demo_output.ipynb").exists())
-            outputs_md = (remote_dir / "demo.outputs.md").read_text(encoding="utf-8")
-            self.assertIn("colab gpu ok", outputs_md)
-            self.assertIn("demo_assets/cell_2_1.png", outputs_md)
-            self.assertEqual((remote_dir / "demo_assets" / "cell_2_1.png").read_bytes(), png_bytes)
-            self.assertEqual(sync_notebook_pair(ipynb_path, state_path), "unchanged")
-
-    def test_run_reuses_active_session_and_syncs_error_outputs(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            remote_dir = Path(tmp)
-            ipynb_path = remote_dir / "demo.ipynb"
-            ipynb_path.write_text(json.dumps(_sample_notebook(), indent=2), encoding="utf-8")
-            sync_notebook_pair(ipynb_path, remote_dir / ".nb_sync_state.json")
-
-            calls: list[list[str]] = []
-
-            def fake_colab(cmd, check=False, capture_output=False, text=False):
-                calls.append(list(cmd))
-                sub = cmd[1]
-                if sub == "status":
-                    return subprocess.CompletedProcess(cmd, 0, stdout="[dev] ep | IDLE\n", stderr="")
-                if sub == "exec":
-                    exec_ipynb = Path(cmd[cmd.index("-f") + 1])
-                    nb = json.loads(exec_ipynb.read_text(encoding="utf-8"))
-                    nb["cells"][2]["outputs"] = [
-                        {
-                            "output_type": "error",
-                            "ename": "ZeroDivisionError",
-                            "evalue": "division by zero",
-                            "traceback": ["ZeroDivisionError: division by zero\n"],
-                        }
-                    ]
-                    exec_ipynb.with_name(f"{exec_ipynb.stem}_output.ipynb").write_text(
-                        json.dumps(nb, indent=2),
-                        encoding="utf-8",
-                    )
-                    return subprocess.CompletedProcess(cmd, 1)
-                raise AssertionError(f"Unexpected colab command: {cmd}")
-
-            with mock.patch("notebooks.nb_sync.resolve_colab_bin", return_value="/usr/local/bin/colab"):
-                _, rc = run_notebook(
-                    "demo",
-                    remote_dir,
-                    session="dev",
-                    colab_runner=fake_colab,
-                )
-
-            self.assertEqual(rc, 1)
-            self.assertEqual([c[1] for c in calls], ["status", "exec"])
-            outputs_md = (remote_dir / "demo.outputs.md").read_text(encoding="utf-8")
-            self.assertIn("ZeroDivisionError: division by zero", outputs_md)
-
-    def test_run_bootstraps_percent_py_and_rejects_plain_py_script(self) -> None:
+class TestSyncBootstrap(unittest.TestCase):
+    def test_sync_bootstraps_percent_py_and_rejects_plain_py_script(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             remote_dir = root / "remote"
             remote_dir.mkdir()
 
             percent_py = root / "exp.py"
-            percent_py.write_text("# %% [code id=c1]\nprint('hello colab')\n", encoding="utf-8")
+            percent_py.write_text("# %% [code id=c1]\nprint('hello ssh')\n", encoding="utf-8")
 
-            def fake_colab(cmd, check=False, capture_output=False, text=False):
-                sub = cmd[1]
-                if sub in ("new", "stop"):
-                    return subprocess.CompletedProcess(cmd, 0)
-                if sub == "exec":
-                    exec_ipynb = Path(cmd[cmd.index("-f") + 1])
-                    nb = json.loads(exec_ipynb.read_text(encoding="utf-8"))
-                    nb["cells"][0]["outputs"] = [
-                        {"output_type": "stream", "name": "stdout", "text": ["hello colab\n"]}
-                    ]
-                    exec_ipynb.with_name(f"{exec_ipynb.stem}_output.ipynb").write_text(
-                        json.dumps(nb, indent=2),
-                        encoding="utf-8",
-                    )
-                    return subprocess.CompletedProcess(cmd, 0)
-                raise AssertionError(f"Unexpected colab command: {cmd}")
-
-            with mock.patch("notebooks.nb_sync.resolve_colab_bin", return_value="/usr/local/bin/colab"):
-                out_ipynb, rc = run_notebook(
-                    str(percent_py),
-                    remote_dir,
-                    colab_runner=fake_colab,
-                )
-
-            self.assertEqual(rc, 0)
-            self.assertEqual(out_ipynb, root / "exp.ipynb")
+            result = sync_named_notebook(str(percent_py), remote_dir)
+            self.assertEqual(result, "py_to_ipynb")
+            self.assertTrue((root / "exp.ipynb").exists())
             self.assertTrue((root / "exp.outputs.md").exists())
-            self.assertIn("hello colab", (root / "exp.outputs.md").read_text(encoding="utf-8"))
 
             plain_py = root / "helper.py"
             plain_py.write_text("print('plain script')\n", encoding="utf-8")
             with self.assertRaises(FileNotFoundError):
-                run_notebook(str(plain_py), remote_dir, colab_runner=fake_colab)
+                sync_named_notebook(str(plain_py), remote_dir)
             self.assertEqual(plain_py.read_text(encoding="utf-8"), "print('plain script')\n")
-
-    def test_run_conflict_aborts_before_creating_session(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            remote_dir = Path(tmp)
-            ipynb_path = remote_dir / "demo.ipynb"
-            ipynb_path.write_text(json.dumps(_sample_notebook(), indent=2), encoding="utf-8")
-            sync_notebook_pair(ipynb_path, remote_dir / ".nb_sync_state.json")
-
-            nb = json.loads(ipynb_path.read_text(encoding="utf-8"))
-            nb["cells"][2]["source"] = ["y = 'remote'"]
-            ipynb_path.write_text(json.dumps(nb, indent=2), encoding="utf-8")
-
-            py_path = remote_dir / "demo.py"
-            py_path.write_text(
-                py_path.read_text(encoding="utf-8").replace("y = x + 1", "y = 'local'"),
-                encoding="utf-8",
-            )
-
-            called = []
-            with self.assertRaises(RuntimeError):
-                run_notebook(
-                    "demo",
-                    remote_dir,
-                    colab_runner=lambda cmd, **kw: called.append(cmd),
-                )
-            self.assertEqual(called, [])
-
-    def test_cli_run_subcommand_and_push_integration(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            remote_dir = Path(tmp)
-            ipynb_path = remote_dir / "demo.ipynb"
-            ipynb_path.write_text(json.dumps(_sample_notebook(), indent=2), encoding="utf-8")
-            state_path = remote_dir / ".nb_sync_state.json"
-            sync_notebook_pair(ipynb_path, state_path)
-            state = load_state(state_path)
-            state["notebooks"]["demo"]["remote_path"] = "gdrive:Data Science/notebooks/demo"
-            (remote_dir / ".nb_sync_state.json").write_text(json.dumps(state), encoding="utf-8")
-
-            sub_calls: list[list[str]] = []
-
-            def fake_subprocess(cmd, check=False, capture_output=False, text=False):
-                sub_calls.append(list(cmd))
-                exe = Path(cmd[0]).name
-                if exe == "colab":
-                    sub = cmd[3] if cmd[1] == "--auth" else cmd[1]
-                    if sub in ("new", "drivemount", "stop"):
-                        return subprocess.CompletedProcess(cmd, 0)
-                    if sub == "exec":
-                        exec_ipynb = Path(cmd[cmd.index("-f") + 1])
-                        nb = json.loads(exec_ipynb.read_text(encoding="utf-8"))
-                        nb["cells"][2]["outputs"] = [
-                            {"output_type": "stream", "name": "stdout", "text": ["pushed ok\n"]}
-                        ]
-                        exec_ipynb.with_name(f"{exec_ipynb.stem}_output.ipynb").write_text(
-                            json.dumps(nb, indent=2),
-                            encoding="utf-8",
-                        )
-                        return subprocess.CompletedProcess(cmd, 0)
-                if exe == "rclone":
-                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-                raise AssertionError(f"Unexpected subprocess: {cmd}")
-
-            with (
-                mock.patch("notebooks.nb_sync.resolve_colab_bin", return_value="/usr/local/bin/colab"),
-                mock.patch("notebooks.nb_sync.subprocess.run", side_effect=fake_subprocess),
-            ):
-                rc = main(
-                    [
-                        "run",
-                        "demo",
-                        "--dir",
-                        str(remote_dir),
-                        "--auth",
-                        "adc",
-                        "--drivemount",
-                        "--push",
-                    ]
-                )
-
-            self.assertEqual(rc, 0)
-            self.assertEqual([Path(c[0]).name for c in sub_calls], ["colab", "colab", "colab", "colab", "rclone"])
-            self.assertEqual(sub_calls[0][1:3], ["--auth", "adc"])
-            self.assertEqual(sub_calls[1][3], "drivemount")
-            self.assertEqual(sub_calls[4][:3], ["rclone", "copyto", str(ipynb_path)])
-            self.assertEqual(sub_calls[4][3], "gdrive:Data Science/notebooks/demo")
 
 
 if __name__ == "__main__":

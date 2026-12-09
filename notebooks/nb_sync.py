@@ -633,7 +633,7 @@ def _ensure_ipynb_ready(ipynb_path: Path, state_path: Path, prefer: str | None =
     if py_path.exists():
         raise FileNotFoundError(
             f"Local notebook not found: {ipynb_path} "
-            f"({py_path} has no '# %%' cells; run plain scripts directly with `colab run {py_path}`)"
+            f"({py_path} has no '# %%' cells)"
         )
     raise FileNotFoundError(f"Local notebook not found: {ipynb_path}")
 
@@ -686,154 +686,6 @@ def push_notebook(
     return target_remote
 
 
-def resolve_colab_bin(colab_bin: str | None = None) -> str:
-    """Locate the ``colab`` CLI executable or raise an actionable error."""
-    if colab_bin:
-        found = shutil.which(colab_bin)
-        if found:
-            return found
-        candidate = Path(colab_bin)
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-        raise RuntimeError(f"colab binary not found: {colab_bin}")
-
-    found = shutil.which("colab")
-    if found:
-        return found
-
-    local_bin = Path.home() / ".local" / "bin" / "colab"
-    if local_bin.is_file() and os.access(local_bin, os.X_OK):
-        return str(local_bin)
-
-    raise RuntimeError(
-        "colab CLI not found on PATH; install with `uv tool install google-colab-cli`"
-    )
-
-
-def _colab_base_cmd(
-    colab_exe: str,
-    auth: str | None = None,
-    config: Path | None = None,
-) -> list[str]:
-    cmd = [colab_exe]
-    if auth:
-        cmd.extend(["--auth", auth])
-    if config is not None:
-        cmd.extend(["--config", str(config)])
-    return cmd
-
-
-def _colab_session_exists(base_cmd: list[str], session_name: str, runner) -> bool:
-    proc = runner(
-        base_cmd + ["status", "-s", session_name],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    return proc.returncode == 0
-
-
-def run_notebook(
-    target: str,
-    remote_dir: Path,
-    *,
-    session: str | None = None,
-    gpu: str | None = None,
-    tpu: str | None = None,
-    high_mem: bool = False,
-    keep: bool = False,
-    drivemount: bool = False,
-    timeout: float | None = None,
-    env_vars: list[str] | None = None,
-    auth: str | None = None,
-    config: Path | None = None,
-    prefer: str | None = None,
-    push: bool = False,
-    remote_path: str | None = None,
-    colab_bin: str | None = None,
-    colab_runner=None,
-    rclone_runner=None,
-) -> tuple[Path, int]:
-    """Sync local .py edits, run a notebook on Colab via ``colab exec``, and sync outputs back."""
-    ipynb_path = _resolve_local_notebook(target, remote_dir)
-    work_dir = ipynb_path.parent
-    state_path = work_dir / ".nb_sync_state.json"
-    _ensure_ipynb_ready(ipynb_path, state_path, prefer=prefer)
-
-    colab_exe = resolve_colab_bin(colab_bin)
-    base_cmd = _colab_base_cmd(colab_exe, auth=auth, config=config)
-    run_fn = colab_runner or subprocess.run
-
-    session_name = session or f"nb-{uuid.uuid4().hex[:6]}"
-    created_session = False
-
-    if session is not None and _colab_session_exists(base_cmd, session_name, run_fn):
-        print(f"[nb_sync] Reusing active Colab session '{session_name}'")
-    else:
-        new_cmd = base_cmd + ["new", "-s", session_name]
-        if gpu:
-            new_cmd.extend(["--gpu", gpu])
-        if tpu:
-            new_cmd.extend(["--tpu", tpu])
-        if high_mem:
-            new_cmd.append("--high-mem")
-        new_proc = run_fn(new_cmd, check=False)
-        if new_proc.returncode != 0:
-            raise RuntimeError(f"colab new failed (exit {new_proc.returncode})")
-        created_session = True
-
-    output_ipynb = ipynb_path.with_name(f"{ipynb_path.stem}_output.ipynb")
-    exec_ran = False
-    exec_rc = 1
-
-    try:
-        if drivemount:
-            dm_proc = run_fn(base_cmd + ["drivemount", "-s", session_name], check=False)
-            if dm_proc.returncode != 0:
-                raise RuntimeError(f"colab drivemount failed (exit {dm_proc.returncode})")
-
-        if output_ipynb.exists():
-            output_ipynb.unlink()
-
-        exec_cmd = base_cmd + ["exec", "-s", session_name, "-f", str(ipynb_path)]
-        if timeout is not None:
-            exec_cmd.extend(["--timeout", str(timeout)])
-        for item in env_vars or []:
-            exec_cmd.extend(["--env", item])
-
-        exec_ran = True
-        exec_proc = run_fn(exec_cmd, check=False)
-        exec_rc = exec_proc.returncode
-    finally:
-        if exec_ran and output_ipynb.exists():
-            os.replace(output_ipynb, ipynb_path)
-            sync_notebook_pair(ipynb_path, state_path, force_direction="ipynb_to_py")
-            stem = ipynb_path.stem
-            print(
-                f"[nb_sync] Synced Colab outputs -> {ipynb_path}, "
-                f"{work_dir / f'{stem}.py'}, {work_dir / f'{stem}.outputs.md'}"
-            )
-
-        if created_session and not keep:
-            stop_proc = run_fn(base_cmd + ["stop", "-s", session_name], check=False)
-            if stop_proc.returncode != 0:
-                print(
-                    f"Warning: failed to stop Colab session '{session_name}' "
-                    f"(exit {stop_proc.returncode}); run `colab stop -s {session_name}`",
-                    file=sys.stderr,
-                )
-
-    if push and exec_rc == 0:
-        push_notebook(
-            ipynb_path.stem,
-            work_dir,
-            runner=rclone_runner,
-            remote_path=remote_path,
-        )
-
-    return ipynb_path, exec_rc
-
-
 def _build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
@@ -876,31 +728,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--interval", type=float, default=0.5, help="Poll interval in seconds")
     p_watch.add_argument("--once", action="store_true", help="Run a single sync pass and exit")
 
-    p_run = sub.add_parser(
-        "run",
-        parents=[common],
-        help="Run a notebook on Colab via colab CLI and sync outputs back to .ipynb / .py / .outputs.md",
-    )
-    p_run.add_argument("target", help="Notebook stem/name in --dir or path to .ipynb / percent .py")
-    p_run.add_argument("-s", "--session", default=None, help="Colab session name (reuses if active)")
-    p_run.add_argument("--gpu", default=None, help="GPU accelerator (T4, L4, G4, H100, A100)")
-    p_run.add_argument("--tpu", default=None, help="TPU accelerator (v5e1, v6e1)")
-    p_run.add_argument("--high-mem", action="store_true", help="Request high-RAM runtime shape")
-    p_run.add_argument("--keep", action="store_true", help="Keep newly created Colab session running")
-    p_run.add_argument("--drivemount", action="store_true", help="Mount Google Drive on session before running")
-    p_run.add_argument("--timeout", type=float, default=None, help="Idle timeout in seconds for colab exec (0 = no limit)")
-    p_run.add_argument("--env", action="append", default=None, help="Remote env var KEY=VALUE (repeatable)")
-    p_run.add_argument("--auth", choices=("oauth2", "adc"), default=None, help="colab CLI auth strategy")
-    p_run.add_argument("--config", type=Path, default=None, help="Path to colab CLI sessions.json")
-    p_run.add_argument(
-        "--prefer",
-        choices=("py", "ipynb"),
-        default=None,
-        help="Resolve pre-run conflicts by preferring .py or .ipynb",
-    )
-    p_run.add_argument("--push", action="store_true", help="Push synced .ipynb to Google Drive on success")
-    p_run.add_argument("--remote", default=None, help="Explicit gdrive: destination path when using --push")
-
     return parser
 
 
@@ -940,26 +767,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "watch":
             watch_directory(args.dir, interval=args.interval, once=args.once)
             return 0
-
-        if args.command == "run":
-            _, rc = run_notebook(
-                args.target,
-                args.dir,
-                session=args.session,
-                gpu=args.gpu,
-                tpu=args.tpu,
-                high_mem=args.high_mem,
-                keep=args.keep,
-                drivemount=args.drivemount,
-                timeout=args.timeout,
-                env_vars=args.env,
-                auth=args.auth,
-                config=args.config,
-                prefer=args.prefer,
-                push=args.push,
-                remote_path=args.remote,
-            )
-            return rc
     except (RuntimeError, ValueError, FileNotFoundError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
