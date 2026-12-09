@@ -71,7 +71,10 @@ STOP_*
 
 tmp/
 
-# Local agent tooling
+# Local agent tooling, skills, and planning docs
+docs/superpowers/
+.agents/skills/
+.superpowers/sdd/
 skills-lock.json
 AGENTS.md
 
