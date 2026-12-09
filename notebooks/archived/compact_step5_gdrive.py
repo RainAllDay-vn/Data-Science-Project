@@ -1,9 +1,10 @@
 """Convert Step 5 Parquet files on Google Drive to lossless compact format in parallel.
 
-Designed for 12.7 GB RAM / 200+ GB Disk Colab runtimes:
+Designed for Colab runtimes (12.7 GB Standard or 51 GB High-RAM / 200+ GB Disk):
 - Imports PyArrow lazily inside worker processes (never before fork()).
-- Runs three size tiers with periodic worker recycling and /proc/meminfo guard.
-- Streams encoding row-group by row-group, column-by-column using zero-copy Arrow UTF-8 buffer hashing.
+- Scales worker concurrency, Arrow thread count, and memory guards from /proc/meminfo & CPU count.
+- Streams encoding in bounded RecordBatches (iter_batches) to cap per-row-group memory spikes.
+- Stages source files to local SSD once (when disk permits) so encode + verify avoid double Drive reads.
 - Verifies byte-by-byte lossless recovery using disk-backed mmap column-by-column comparison
   before atomically replacing any file on Drive.
 """
@@ -38,27 +39,28 @@ STEP5_STAGE_DIR = os.path.join(WORK_DIR, "_step5_compact_stage")
 
 SMALL_THRESHOLD = 50 * 1024 * 1024        # < 50 MiB
 MEDIUM_THRESHOLD = 250 * 1024 * 1024      # 50 MiB .. 250 MiB
-SMALL_WORKERS = max(4, min(8, (os.cpu_count() or 2) * 2))
-MEDIUM_WORKERS = 2
-LARGE_WORKERS = 1
+XLARGE_THRESHOLD = 10 * 1024 * 1024 * 1024  # >= 10 GiB
 SMALL_RECYCLE = 100
 MEDIUM_RECYCLE = 2
 PRECHECK_WORKERS = 32
 PRECHECK_TAIL_BYTES = 64 * 1024
-MIN_MEM_AVAILABLE_BYTES = 3 * 1024 * 1024 * 1024  # 3 GiB guard
+STAGE_DISK_RESERVE_BYTES = 15 * 1024 * 1024 * 1024  # keep 15 GiB free when staging locally
+ENCODE_BATCH_ROWS = 128
+ENCODE_GC_EVERY_BATCHES = 32
 
 COMPRESSION_LEVEL = 9
 STRING_RG_BYTES = 16 * 1024 * 1024
 PAIR_RG_ROWS = 512
 POOL_RG_ELEMS = 250_000
 VERIFY_BATCH_ROWS = 64
-LOG_INTERVAL_SEC = 5.0
+LOG_INTERVAL_SEC = 10.0
 FLUSH_AFTER_CONVERT = False  # Set True to wait for Drive sync flush (unmounts /content/drive)
 
 _KIND_STRING = 0
 _KIND_NEG_POOL = 1
 _KIND_PAIR = 2
 _SCALAR_COLS = ["query", "positive_id", "positive_code", "repo", "base_commit", "instance_id"]
+_ALL_INPUT_COLS = _SCALAR_COLS + ["negative_ids", "negative_codes"]
 _STRING_FIELDS = set(_SCALAR_COLS)
 _LIST_FIELDS = {"negative_ids", "negative_codes"}
 _PAIR_INDEX_COLS = [
@@ -88,16 +90,87 @@ _PAIR_ROW_STRUCT = struct.Struct("<7i")     # 7 int32 indices (-1 = null)
 _PA_MODS = None
 
 
-def _ensure_pyarrow():
-    """Import PyArrow lazily inside worker processes to keep fork() clean and single-threaded."""
+def _get_mem_total_bytes() -> int | None:
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        return None
+    return None
+
+
+def _get_self_rss_bytes() -> int | None:
+    try:
+        with open("/proc/self/statm", "r", encoding="utf-8") as f:
+            parts = f.read().split()
+            if len(parts) >= 2:
+                return int(parts[1]) * os.sysconf("SC_PAGE_SIZE")
+    except OSError:
+        return None
+    return None
+
+
+def _compute_runtime_config(
+    mem_total_bytes: int | None = None,
+    cpu_count: int | None = None,
+) -> dict[str, int]:
+    """Choose worker counts and memory guards from host RAM and CPU count."""
+    cpus = max(1, cpu_count if cpu_count is not None else (os.cpu_count() or 2))
+    mem_bytes = mem_total_bytes if mem_total_bytes is not None else _get_mem_total_bytes()
+    mem_gib = (mem_bytes / (1024 ** 3)) if mem_bytes is not None else 12.7
+
+    if mem_gib >= 40.0:
+        return {
+            "small_workers": max(4, min(8, cpus)),
+            "medium_workers": max(2, min(4, cpus)),
+            "large_workers": max(2, min(3, cpus // 2 if cpus >= 4 else cpus)),
+            "xlarge_workers": 2 if cpus >= 4 else 1,
+            "min_mem_available_bytes": 6 * 1024 * 1024 * 1024,
+            "worker_rss_limit_bytes": 16 * 1024 * 1024 * 1024,
+            "cpu_count": cpus,
+        }
+    if mem_gib >= 20.0:
+        return {
+            "small_workers": max(4, min(8, cpus * 2)),
+            "medium_workers": max(2, min(3, cpus)),
+            "large_workers": 2 if cpus >= 2 else 1,
+            "xlarge_workers": 1,
+            "min_mem_available_bytes": 4 * 1024 * 1024 * 1024,
+            "worker_rss_limit_bytes": 12 * 1024 * 1024 * 1024,
+            "cpu_count": cpus,
+        }
+    return {
+        "small_workers": max(4, min(8, cpus * 2)),
+        "medium_workers": 2,
+        "large_workers": 1,
+        "xlarge_workers": 1,
+        "min_mem_available_bytes": 3 * 1024 * 1024 * 1024,
+        "worker_rss_limit_bytes": 9 * 1024 * 1024 * 1024,
+        "cpu_count": cpus,
+    }
+
+
+_RUNTIME_CFG = _compute_runtime_config()
+SMALL_WORKERS = _RUNTIME_CFG["small_workers"]
+MEDIUM_WORKERS = _RUNTIME_CFG["medium_workers"]
+LARGE_WORKERS = _RUNTIME_CFG["large_workers"]
+XLARGE_WORKERS = _RUNTIME_CFG["xlarge_workers"]
+MIN_MEM_AVAILABLE_BYTES = _RUNTIME_CFG["min_mem_available_bytes"]
+WORKER_RSS_LIMIT_BYTES = _RUNTIME_CFG["worker_rss_limit_bytes"]
+
+
+def _ensure_pyarrow(cpu_count: int = 1, io_threads: int = 1):
+    """Import PyArrow lazily inside worker processes to keep fork() clean."""
     global _PA_MODS
     if _PA_MODS is None:
         import pyarrow as pa
         import pyarrow.compute as pc
         import pyarrow.parquet as pq
 
-        pa.set_cpu_count(1)
-        pa.set_io_thread_count(1)
+        pa.set_cpu_count(max(1, cpu_count))
+        pa.set_io_thread_count(max(1, io_threads))
         _PA_MODS = (pa, pc, pq)
     return _PA_MODS
 
@@ -365,9 +438,19 @@ def _wait_for_mem(min_bytes: int = MIN_MEM_AVAILABLE_BYTES, max_wait_sec: float 
         time.sleep(0.5)
 
 
-def _release_arrow_mem() -> None:
-    pa, _, _ = _ensure_pyarrow()
-    pa.default_memory_pool().release_unused()
+def _enforce_worker_mem_guard(worker_rss_limit: int | None = None) -> None:
+    """Release unused Arrow memory and enforce a soft per-worker RSS limit if configured."""
+    gc.collect()
+    _release_arrow_mem()
+    avail = _get_mem_available_bytes()
+    if avail is not None and avail < MIN_MEM_AVAILABLE_BYTES:
+        _wait_for_mem(MIN_MEM_AVAILABLE_BYTES, max_wait_sec=30.0)
+    if worker_rss_limit is not None:
+        rss = _get_self_rss_bytes()
+        if rss is not None and rss > worker_rss_limit:
+            raise MemoryError(
+                f"Worker RSS {rss / (1024 ** 3):.2f} GiB exceeded guard {worker_rss_limit / (1024 ** 3):.2f} GiB"
+            )
 
 
 def _sha256_file(path: str, chunk_size: int = 8 * 1024 * 1024) -> str:
@@ -616,12 +699,49 @@ def _intern_arrow_list_col(encoder: _CompactStreamEncoder, col) -> list[array.ar
     return out
 
 
-def _encode_pairs_file(in_path: str, out_path: str) -> int:
+def _release_arrow_mem() -> None:
+    pa, _, _ = _ensure_pyarrow()
+    pa.default_memory_pool().release_unused()
+
+
+def _adaptive_batch_rows(
+    pf,
+    in_path: str,
+    default_batch_rows: int,
+    target_compressed_bytes: int = 64 * 1024 * 1024,
+) -> int:
+    """Scale batch_rows down for ultra-dense files (large compressed bytes per row)."""
+    num_rows = pf.metadata.num_rows
+    if num_rows <= 0:
+        return max(1, default_batch_rows)
+    try:
+        file_size = os.path.getsize(in_path)
+    except OSError:
+        return max(1, default_batch_rows)
+    if file_size <= 0:
+        return max(1, default_batch_rows)
+    bytes_per_row = file_size / num_rows
+    est_rows = int(target_compressed_bytes / max(bytes_per_row, 1.0))
+    return max(1, min(default_batch_rows, est_rows))
+
+
+def _encode_pairs_file(
+    in_path: str,
+    out_path: str,
+    batch_rows: int | None = None,
+    worker_rss_limit: int | None = None,
+) -> int:
     pa, _, pq = _ensure_pyarrow()
     pf = pq.ParquetFile(in_path)
     orig_schema = pf.schema_arrow
     if not _is_supported_input_schema(orig_schema):
         raise ValueError(f"Unsupported schema in {in_path}: {orig_schema}")
+    effective_batch_rows = (
+        max(1, batch_rows)
+        if batch_rows is not None
+        else _adaptive_batch_rows(pf, in_path, ENCODE_BATCH_ROWS)
+    )
+    gc_every = max(4, min(ENCODE_GC_EVERY_BATCHES, effective_batch_rows))
     out_schema = _compact_schema().with_metadata({
         _ORIG_SCHEMA_META_KEY: base64.b64encode(orig_schema.serialize().to_pybytes()),
     })
@@ -638,40 +758,34 @@ def _encode_pairs_file(in_path: str, out_path: str) -> int:
             write_statistics=["kind"],
         )
         encoder = _CompactStreamEncoder(writer, out_schema, STRING_RG_BYTES, PAIR_RG_ROWS)
-        for rg_idx in range(pf.metadata.num_row_groups):
-            rg_rows = pf.metadata.row_group(rg_idx).num_rows
-            if rg_rows == 0:
+        batch_idx = 0
+        for batch in pf.iter_batches(batch_size=effective_batch_rows, columns=_ALL_INPUT_COLS):
+            b_rows = batch.num_rows
+            if b_rows == 0:
                 continue
 
-            scalar_tbl = pf.read_row_group(rg_idx, columns=_SCALAR_COLS)
-            q_idxs = _intern_arrow_string_col(encoder, scalar_tbl["query"])
-            pi_idxs = _intern_arrow_string_col(encoder, scalar_tbl["positive_id"])
-            pc_idxs = _intern_arrow_string_col(encoder, scalar_tbl["positive_code"])
-            repo_idxs = _intern_arrow_string_col(encoder, scalar_tbl["repo"])
-            comm_idxs = _intern_arrow_string_col(encoder, scalar_tbl["base_commit"])
-            inst_idxs = _intern_arrow_string_col(encoder, scalar_tbl["instance_id"])
-            del scalar_tbl
-            _release_arrow_mem()
+            q_idxs = _intern_arrow_string_col(encoder, batch.column("query"))
+            pi_idxs = _intern_arrow_string_col(encoder, batch.column("positive_id"))
+            pc_idxs = _intern_arrow_string_col(encoder, batch.column("positive_code"))
+            repo_idxs = _intern_arrow_string_col(encoder, batch.column("repo"))
+            comm_idxs = _intern_arrow_string_col(encoder, batch.column("base_commit"))
+            inst_idxs = _intern_arrow_string_col(encoder, batch.column("instance_id"))
+            nid_lists = _intern_arrow_list_col(encoder, batch.column("negative_ids"))
+            ncode_lists = _intern_arrow_list_col(encoder, batch.column("negative_codes"))
+            del batch
 
-            nid_tbl = pf.read_row_group(rg_idx, columns=["negative_ids"])
-            nid_lists = _intern_arrow_list_col(encoder, nid_tbl["negative_ids"])
-            del nid_tbl
-            _release_arrow_mem()
-
-            ncode_tbl = pf.read_row_group(rg_idx, columns=["negative_codes"])
-            ncode_lists = _intern_arrow_list_col(encoder, ncode_tbl["negative_codes"])
-            del ncode_tbl
-            _release_arrow_mem()
-
-            for i in range(rg_rows):
+            for i in range(b_rows):
                 pool_idx = encoder.intern_neg_pool(nid_lists[i], ncode_lists[i])
                 encoder.add_encoded_row(
                     q_idxs[i], pi_idxs[i], pc_idxs[i], pool_idx,
                     repo_idxs[i], comm_idxs[i], inst_idxs[i],
                 )
             del q_idxs, pi_idxs, pc_idxs, repo_idxs, comm_idxs, inst_idxs, nid_lists, ncode_lists
-            gc.collect()
             _release_arrow_mem()
+
+            batch_idx += 1
+            if batch_idx % gc_every == 0:
+                _enforce_worker_mem_guard(worker_rss_limit)
 
         encoder.finalize()
         writer.close()
@@ -803,27 +917,6 @@ def _mmap_readonly(path: str):
     return f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
 
 
-def _verify_string_idx_bytes(
-    s_idx: int,
-    str_mm_mv: memoryview,
-    str_idx_mm,
-    str_idx_count: int,
-    orig_mv: memoryview,
-    b0: int,
-    b1: int,
-) -> bool:
-    if s_idx < 0 or s_idx >= str_idx_count:
-        return False
-    off, ln = _STR_IDX_STRUCT.unpack_from(str_idx_mm, s_idx * _STR_IDX_STRUCT.size)
-    if ln < 0 or (b1 - b0) != ln:
-        return False
-    if ln == 0:
-        return True
-    if off < 0 or off + ln > len(str_mm_mv):
-        return False
-    return orig_mv[b0:b1] == str_mm_mv[off : off + ln]
-
-
 def _verify_col_against_mmap(
     field,
     arr,
@@ -850,6 +943,12 @@ def _verify_col_against_mmap(
     bm = _bitmap_mv(arr)
     arr_off = arr.offset
 
+    str_idx_unpack = _STR_IDX_STRUCT.unpack_from
+    str_idx_stride = _STR_IDX_STRUCT.size
+    pair_unpack = _PAIR_ROW_STRUCT.unpack_from
+    pair_stride = _PAIR_ROW_STRUCT.size
+    str_mm_len = len(str_mm_mv)
+
     if name in _STRING_FIELDS:
         col_pos = _SCALAR_COL_POS[name]
         off_fmt = "q" if pa.types.is_large_string(arr.type) else "i"
@@ -857,16 +956,21 @@ def _verify_col_against_mmap(
         data_buf = arr.buffers()[2]
         data_mv = memoryview(data_buf).cast("B") if data_buf is not None else memoryview(b"")
         for i in range(n):
-            s_idx = _PAIR_ROW_STRUCT.unpack_from(pair_mm, (row_start + i) * _PAIR_ROW_STRUCT.size)[col_pos]
+            s_idx = pair_unpack(pair_mm, (row_start + i) * pair_stride)[col_pos]
             is_valid = bm is None or bool((bm[(arr_off + i) >> 3] >> ((arr_off + i) & 7)) & 1)
             if not is_valid:
                 if s_idx >= 0:
-                    if s_idx >= str_idx_count:
+                    if s_idx >= str_idx_count or str_idx_unpack(str_idx_mm, s_idx * str_idx_stride)[1] >= 0:
                         return False
-                    if _STR_IDX_STRUCT.unpack_from(str_idx_mm, s_idx * _STR_IDX_STRUCT.size)[1] >= 0:
-                        return False
-            elif not _verify_string_idx_bytes(s_idx, str_mm_mv, str_idx_mm, str_idx_count, data_mv, off_mv[i], off_mv[i + 1]):
-                return False
+            else:
+                if s_idx < 0 or s_idx >= str_idx_count:
+                    return False
+                off, ln = str_idx_unpack(str_idx_mm, s_idx * str_idx_stride)
+                b0, b1 = off_mv[i], off_mv[i + 1]
+                if ln < 0 or (b1 - b0) != ln:
+                    return False
+                if ln > 0 and (off < 0 or off + ln > str_mm_len or data_mv[b0:b1] != str_mm_mv[off : off + ln]):
+                    return False
         return True
 
     is_id = (name == "negative_ids")
@@ -887,14 +991,14 @@ def _verify_col_against_mmap(
         v_data_mv = memoryview(b"")
         v_off = 0
 
+    pool_idx_unpack = _POOL_IDX_STRUCT.unpack_from
+    pool_idx_stride = _POOL_IDX_STRUCT.size
     pool_elems_total = len(pool_mm_i32)
     for i in range(n):
-        pool_idx = _PAIR_ROW_STRUCT.unpack_from(pair_mm, (row_start + i) * _PAIR_ROW_STRUCT.size)[3]
+        pool_idx = pair_unpack(pair_mm, (row_start + i) * pair_stride)[3]
         if pool_idx < 0 or pool_idx >= pool_idx_count:
             return False
-        id_off, id_len, code_off, code_len = _POOL_IDX_STRUCT.unpack_from(
-            pool_idx_mm, pool_idx * _POOL_IDX_STRUCT.size
-        )
+        id_off, id_len, code_off, code_len = pool_idx_unpack(pool_idx_mm, pool_idx * pool_idx_stride)
         elem_off = id_off if is_id else code_off
         elem_len = id_len if is_id else code_len
         list_valid = bm is None or bool((bm[(arr_off + i) >> 3] >> ((arr_off + i) & 7)) & 1)
@@ -916,12 +1020,17 @@ def _verify_col_against_mmap(
                 elem_valid = v_bm is None or bool((v_bm[(v_off + j) >> 3] >> ((v_off + j) & 7)) & 1)
                 if not elem_valid:
                     if s_idx >= 0:
-                        if s_idx >= str_idx_count:
+                        if s_idx >= str_idx_count or str_idx_unpack(str_idx_mm, s_idx * str_idx_stride)[1] >= 0:
                             return False
-                        if _STR_IDX_STRUCT.unpack_from(str_idx_mm, s_idx * _STR_IDX_STRUCT.size)[1] >= 0:
-                            return False
-                elif not _verify_string_idx_bytes(s_idx, str_mm_mv, str_idx_mm, str_idx_count, v_data_mv, v_off_mv[j], v_off_mv[j + 1]):
-                    return False
+                else:
+                    if s_idx < 0 or s_idx >= str_idx_count:
+                        return False
+                    off, ln = str_idx_unpack(str_idx_mm, s_idx * str_idx_stride)
+                    b0, b1 = v_off_mv[j], v_off_mv[j + 1]
+                    if ln < 0 or (b1 - b0) != ln:
+                        return False
+                    if ln > 0 and (off < 0 or off + ln > str_mm_len or v_data_mv[b0:b1] != str_mm_mv[off : off + ln]):
+                        return False
     return True
 
 
@@ -1012,6 +1121,7 @@ def _verify_lossless_match_disk(orig_path: str, compact_path: str, stage_dir: st
         str_idx_count = (len(str_idx_mm) // _STR_IDX_STRUCT.size) if str_idx_mm is not None else 0
         pool_idx_count = (len(pool_idx_mm) // _POOL_IDX_STRUCT.size) if pool_idx_mm is not None else 0
 
+        verify_batch_rows = _adaptive_batch_rows(orig_pf, orig_path, VERIFY_BATCH_ROWS)
         row_cursor = 0
         for rg_idx in range(orig_pf.metadata.num_row_groups):
             rg_rows = orig_pf.metadata.row_group(rg_idx).num_rows
@@ -1019,7 +1129,7 @@ def _verify_lossless_match_disk(orig_path: str, compact_path: str, stage_dir: st
                 continue
             for field in orig_pf.schema_arrow:
                 col_cursor = row_cursor
-                for batch in orig_pf.iter_batches(batch_size=VERIFY_BATCH_ROWS, row_groups=[rg_idx], columns=[field.name]):
+                for batch in orig_pf.iter_batches(batch_size=verify_batch_rows, row_groups=[rg_idx], columns=[field.name]):
                     arr = batch.column(0)
                     if not _verify_col_against_mmap(
                         field,
@@ -1057,14 +1167,52 @@ def _verify_lossless_match_disk(orig_path: str, compact_path: str, stage_dir: st
         _release_arrow_mem()
 
 
-def _convert_one_step5_file(task: tuple[str, int]) -> dict:
+def _copy_file_chunked(src: str, dst: str, chunk_size: int = 8 * 1024 * 1024) -> None:
+    tmp_dst = f"{dst}.part_{os.getpid()}"
+    try:
+        with open(src, "rb") as fsrc, open(tmp_dst, "wb") as fdst:
+            while buf := fsrc.read(chunk_size):
+                fdst.write(buf)
+        os.replace(tmp_dst, dst)
+    except Exception:
+        with contextlib.suppress(OSError):
+            if os.path.exists(tmp_dst):
+                os.remove(tmp_dst)
+        raise
+
+
+def _stage_source_if_fits(drive_path: str, orig_size: int, stage_dir: str) -> tuple[str, bool]:
+    """Copy *drive_path* to local SSD once if free space allows avoiding double Drive FUSE reads."""
+    if orig_size <= 0:
+        return drive_path, False
+    try:
+        free_bytes = shutil.disk_usage(stage_dir).free
+    except OSError:
+        return drive_path, False
+    required = orig_size * 2 + STAGE_DISK_RESERVE_BYTES
+    if free_bytes < required:
+        return drive_path, False
+    fname = os.path.basename(drive_path)
+    local_src = os.path.join(stage_dir, f"{fname}.{os.getpid()}.src.parquet")
+    _copy_file_chunked(drive_path, local_src)
+    return local_src, True
+
+
+def _convert_one_step5_file(
+    task: tuple[str, int],
+    stage_dir: str = STEP5_STAGE_DIR,
+    arrow_threads: int = 1,
+    worker_rss_limit: int | None = WORKER_RSS_LIMIT_BYTES,
+) -> dict:
     drive_path, orig_size = task
     fname = os.path.basename(drive_path)
-    local_compact = os.path.join(STEP5_STAGE_DIR, f"{fname}.{os.getpid()}.compact.parquet")
+    local_compact = os.path.join(stage_dir, f"{fname}.{os.getpid()}.compact.parquet")
     drive_tmp = f"{drive_path}.compact.tmp_{os.getpid()}"
+    local_src: str | None = None
     did_work = False
+    t_file = time.time()
     try:
-        _, _, pq = _ensure_pyarrow()
+        _, _, pq = _ensure_pyarrow(cpu_count=arrow_threads, io_threads=arrow_threads)
         pf = pq.ParquetFile(drive_path)
         if _is_compact_schema(pf.schema_arrow):
             return {"file": fname, "status": "skipped", "in_bytes": orig_size, "out_bytes": orig_size, "error": None}
@@ -1074,140 +1222,45 @@ def _convert_one_step5_file(task: tuple[str, int]) -> dict:
 
         did_work = True
         _wait_for_mem()
-        _encode_pairs_file(drive_path, local_compact)
-        ok, msg = _verify_lossless_match_disk(drive_path, local_compact, STEP5_STAGE_DIR)
+        work_src, staged = _stage_source_if_fits(drive_path, orig_size, stage_dir)
+        if staged:
+            local_src = work_src
+
+        _encode_pairs_file(work_src, local_compact, worker_rss_limit=worker_rss_limit)
+        ok, msg = _verify_lossless_match_disk(work_src, local_compact, stage_dir)
+        if local_src is not None and os.path.exists(local_src):
+            with contextlib.suppress(OSError):
+                os.remove(local_src)
+            local_src = None
         if not ok:
             return {"file": fname, "status": "error", "in_bytes": orig_size, "out_bytes": orig_size, "error": msg}
 
         local_hash = _sha256_file(local_compact)
         local_size = os.path.getsize(local_compact)
-        shutil.copyfile(local_compact, drive_tmp)
+        _copy_file_chunked(local_compact, drive_tmp)
         if os.path.getsize(drive_tmp) != local_size or _sha256_file(drive_tmp) != local_hash:
             return {"file": fname, "status": "error", "in_bytes": orig_size, "out_bytes": orig_size, "error": "Drive staged copy checksum mismatch"}
 
         os.replace(drive_tmp, drive_path)
-        return {"file": fname, "status": "converted", "in_bytes": orig_size, "out_bytes": local_size, "error": None}
+        return {
+            "file": fname,
+            "status": "converted",
+            "in_bytes": orig_size,
+            "out_bytes": local_size,
+            "error": None,
+            "elapsed_s": time.time() - t_file,
+            "staged": staged,
+        }
     except Exception as exc:
         return {"file": fname, "status": "error", "in_bytes": orig_size, "out_bytes": orig_size, "error": str(exc)}
     finally:
         if did_work:
-            for p in (local_compact, drive_tmp):
-                if os.path.exists(p):
+            for p in (local_src, local_compact, drive_tmp):
+                if p and os.path.exists(p):
                     with contextlib.suppress(OSError):
                         os.remove(p)
             gc.collect()
             _release_arrow_mem()
-
-
-if not os.path.isdir(STEP5_GDRIVE_DIR):
-    raise FileNotFoundError(f"Step 5 folder not found: {STEP5_GDRIVE_DIR}")
-
-shutil.rmtree(STEP5_STAGE_DIR, ignore_errors=True)
-os.makedirs(STEP5_STAGE_DIR, exist_ok=True)
-if "pyarrow" in sys.modules:
-    print("[WARN] pyarrow is already imported in parent process before fork(); restart runtime if workers hang or segfault.")
-all_files = sorted(
-    (
-        (entry.path, entry.stat().st_size)
-        for entry in os.scandir(STEP5_GDRIVE_DIR)
-        if entry.name.endswith(".parquet") and ".tmp_" not in entry.name
-    ),
-    key=lambda x: x[1],
-)
-
-total_files = len(all_files)
-total_in_bytes = sum(sz for _, sz in all_files)
-done_files = converted = skipped = 0
-proc_in_bytes = conv_in_bytes = conv_out_bytes = skip_bytes = 0
-errors = []
-t0 = time.time()
-last_log = t0
-last_pbar_bytes = 0
-
-
-def _refresh_progress(force_log: bool = False) -> None:
-    global last_log, last_pbar_bytes
-    now = time.time()
-    elapsed = max(now - t0, 1e-6)
-    active_in_bytes = proc_in_bytes - skip_bytes
-    mb_s = active_in_bytes / (1024 * 1024) / elapsed
-    files_s = converted / elapsed
-    saved_gb = (conv_in_bytes - conv_out_bytes) / (1024 ** 3)
-    ratio_pct = (conv_out_bytes / conv_in_bytes * 100.0) if conv_in_bytes else 100.0
-
-    if pbar is not None:
-        delta = proc_in_bytes - last_pbar_bytes
-        if delta > 0:
-            pbar.update(delta)
-            last_pbar_bytes = proc_in_bytes
-        pbar.set_postfix_str(
-            f"{mb_s:.2f} MB/s | {files_s:.1f} f/s | {done_files}/{total_files} | "
-            f"conv={converted} skip={skipped} err={len(errors)} | saved={saved_gb:.2f}GiB ({ratio_pct:.1f}%)",
-            refresh=done_files == total_files,
-        )
-    elif force_log or now - last_log >= LOG_INTERVAL_SEC or done_files == total_files:
-        pct = (proc_in_bytes / total_in_bytes * 100.0) if total_in_bytes else 100.0
-        rem_bytes = max(total_in_bytes - proc_in_bytes, 0)
-        eta_s = (rem_bytes / (active_in_bytes / elapsed)) if active_in_bytes > 0 else 0.0
-        print(
-            f"[{pct:5.1f}%] {done_files}/{total_files} | {mb_s:.2f} MB/s | {files_s:.1f} f/s | "
-            f"conv={converted} skip={skipped} err={len(errors)} | saved={saved_gb:.2f} GiB ({ratio_pct:.1f}%) | eta={eta_s:.0f}s"
-        )
-        last_log = now
-
-
-def _record_result(res: dict) -> None:
-    global done_files, converted, skipped, proc_in_bytes, conv_in_bytes, conv_out_bytes, skip_bytes
-    done_files += 1
-    in_b = res["in_bytes"]
-    out_b = res["out_bytes"]
-    status = res["status"]
-    if status == "converted":
-        converted += 1
-        conv_in_bytes += in_b
-        conv_out_bytes += out_b
-    elif status == "skipped":
-        skipped += 1
-        skip_bytes += in_b
-    else:
-        err_msg = f"{res['file']}: {res['error']}"
-        if len(errors) < 5:
-            print(f"\n[ERROR] {err_msg}")
-        errors.append(err_msg)
-    proc_in_bytes += in_b
-    _refresh_progress()
-
-
-pbar = tqdm(total=total_in_bytes, unit="B", unit_scale=True, unit_divisor=1024, desc="Step5 Compact") if tqdm else None
-print(f"Scanning {total_files} Step 5 files ({total_in_bytes / (1024 ** 3):.2f} GiB) with {PRECHECK_WORKERS} threads...")
-
-pending_files: list[tuple[str, int]] = []
-if all_files:
-    with ThreadPoolExecutor(max_workers=min(PRECHECK_WORKERS, len(all_files))) as pool:
-        fut_to_task = {pool.submit(_is_compact_parquet_fast, path, sz): (path, sz) for path, sz in all_files}
-        for fut in as_completed(fut_to_task):
-            path, sz = fut_to_task[fut]
-            if fut.result():
-                done_files += 1
-                skipped += 1
-                skip_bytes += sz
-                proc_in_bytes += sz
-                _refresh_progress()
-            else:
-                pending_files.append((path, sz))
-pending_files.sort(key=lambda x: x[1])
-
-small_tasks = [t for t in pending_files if t[1] < SMALL_THRESHOLD]
-medium_tasks = [t for t in pending_files if SMALL_THRESHOLD <= t[1] < MEDIUM_THRESHOLD]
-large_tasks = [t for t in pending_files if t[1] >= MEDIUM_THRESHOLD]
-
-print(
-    f"Skipped {skipped} already-compact files ({skip_bytes / (1024 ** 3):.2f} GiB) in {time.time() - t0:.1f}s | "
-    f"remaining={len(pending_files)}: small(<50MiB)={len(small_tasks)} ({SMALL_WORKERS}w), "
-    f"med(50-250MiB)={len(medium_tasks)} ({MEDIUM_WORKERS}w), "
-    f"large(>=250MiB)={len(large_tasks)} ({LARGE_WORKERS}w)"
-)
-mp_ctx = multiprocessing.get_context("fork")
 
 
 def _format_exitcode(exitcode: int | None) -> str:
@@ -1225,13 +1278,13 @@ def _format_exitcode(exitcode: int | None) -> str:
     return f"exitcode={exitcode}"
 
 
-def _cleanup_dead_worker_temps(pid: int, drive_path: str | None = None) -> None:
-    if os.path.isdir(STEP5_STAGE_DIR):
+def _cleanup_dead_worker_temps(pid: int, drive_path: str | None = None, stage_dir: str = STEP5_STAGE_DIR) -> None:
+    if os.path.isdir(stage_dir):
         pid_tag = f".{pid}."
         verify_dir = f"verify_{pid}"
-        for name in os.listdir(STEP5_STAGE_DIR):
+        for name in os.listdir(stage_dir):
             if pid_tag in name or name == verify_dir:
-                p = os.path.join(STEP5_STAGE_DIR, name)
+                p = os.path.join(stage_dir, name)
                 if os.path.isdir(p):
                     shutil.rmtree(p, ignore_errors=True)
                 else:
@@ -1244,7 +1297,23 @@ def _cleanup_dead_worker_temps(pid: int, drive_path: str | None = None) -> None:
                 os.remove(drive_tmp)
 
 
-def _worker_loop(task_q, child_conn) -> None:
+def _cleanup_stale_drive_temps(step5_dir: str) -> int:
+    removed = 0
+    for entry in os.scandir(step5_dir):
+        if ".compact.tmp_" in entry.name and entry.is_file():
+            with contextlib.suppress(OSError):
+                os.remove(entry.path)
+                removed += 1
+    return removed
+
+
+def _worker_loop(
+    task_q,
+    child_conn,
+    stage_dir: str,
+    arrow_threads: int,
+    worker_rss_limit: int | None,
+) -> None:
     pid = os.getpid()
     try:
         while True:
@@ -1255,7 +1324,12 @@ def _worker_loop(task_q, child_conn) -> None:
             fname = os.path.basename(drive_path)
             child_conn.send(("start", pid, task))
             try:
-                res = _convert_one_step5_file(task)
+                res = _convert_one_step5_file(
+                    task,
+                    stage_dir=stage_dir,
+                    arrow_threads=arrow_threads,
+                    worker_rss_limit=worker_rss_limit,
+                )
             except BaseException as exc:
                 if isinstance(exc, KeyboardInterrupt):
                     raise
@@ -1274,165 +1348,324 @@ def _worker_loop(task_q, child_conn) -> None:
             child_conn.close()
 
 
-def _run_wave(tasks: list[tuple[str, int]], n_workers: int, allow_solo_retry: bool = True) -> None:
-    if not tasks:
-        return
-    task_q = mp_ctx.Queue()
-    for task in tasks:
-        task_q.put(task)
-    actual_workers = min(n_workers, len(tasks))
-    for _ in range(actual_workers):
-        task_q.put(None)
+def main() -> None:
+    if not os.path.isdir(STEP5_GDRIVE_DIR):
+        raise FileNotFoundError(f"Step 5 folder not found: {STEP5_GDRIVE_DIR}")
 
-    procs = []
-    parent_conns = {}
-    child_conns = []
-    for _ in range(actual_workers):
-        parent_c, child_c = mp_ctx.Pipe(duplex=False)
-        p = mp_ctx.Process(target=_worker_loop, args=(task_q, child_c))
-        p.start()
-        child_c.close()
-        procs.append(p)
-        parent_conns[p.pid] = parent_c
-        child_conns.append(child_c)
+    shutil.rmtree(STEP5_STAGE_DIR, ignore_errors=True)
+    os.makedirs(STEP5_STAGE_DIR, exist_ok=True)
+    if "pyarrow" in sys.modules:
+        print("[WARN] pyarrow is already imported in parent process before fork(); restart runtime if workers hang or segfault.", flush=True)
 
-    remaining = len(tasks)
-    in_flight: dict[int, tuple[str, int]] = {}
-    finished_paths: set[str] = set()
-    retired_pids: set[int] = set()
-    lost_items: list[tuple[tuple[str, int], str]] = []
-    proc_by_pid = {p.pid: p for p in procs}
+    stale_removed = _cleanup_stale_drive_temps(STEP5_GDRIVE_DIR)
+    if stale_removed:
+        print(f"Cleaned up {stale_removed} stale .compact.tmp_* file(s) on Drive.", flush=True)
 
-    def _handle_msg(msg) -> None:
-        nonlocal remaining
-        if msg[0] == "start":
-            _, pid, task = msg
-            in_flight[pid] = task
-        elif msg[0] == "done":
-            _, pid, drive_path, res = msg
-            in_flight.pop(pid, None)
-            if drive_path not in finished_paths:
-                finished_paths.add(drive_path)
-                _record_result(res)
-                remaining -= 1
+    all_files = sorted(
+        (
+            (entry.path, entry.stat().st_size)
+            for entry in os.scandir(STEP5_GDRIVE_DIR)
+            if entry.name.endswith(".parquet") and ".tmp_" not in entry.name
+        ),
+        key=lambda x: x[1],
+    )
 
-    def _drain_conn(conn) -> bool:
-        """Read all available messages from conn; return True if EOF reached."""
-        while True:
-            try:
-                if not conn.poll(0):
-                    return False
-                _handle_msg(conn.recv())
-            except EOFError:
-                return True
+    total_files = len(all_files)
+    total_in_bytes = sum(sz for _, sz in all_files)
+    done_files = converted = skipped = 0
+    proc_in_bytes = conv_in_bytes = conv_out_bytes = skip_bytes = 0
+    errors: list[str] = []
+    t0 = time.time()
+    last_log = t0
+    last_pbar_bytes = 0
+    use_pbar = tqdm is not None and sys.stderr.isatty()
+    pbar = tqdm(total=total_in_bytes, unit="B", unit_scale=True, unit_divisor=1024, desc="Step5 Compact") if use_pbar else None
+
+    def _refresh_progress(force_log: bool = False) -> None:
+        nonlocal last_log, last_pbar_bytes
+        now = time.time()
+        elapsed = max(now - t0, 1e-6)
+        active_in_bytes = proc_in_bytes - skip_bytes
+        mb_s = active_in_bytes / (1024 * 1024) / elapsed
+        files_s = converted / elapsed
+        saved_gb = (conv_in_bytes - conv_out_bytes) / (1024 ** 3)
+        ratio_pct = (conv_out_bytes / conv_in_bytes * 100.0) if conv_in_bytes else 100.0
+
+        if pbar is not None:
+            delta = proc_in_bytes - last_pbar_bytes
+            if delta > 0:
+                pbar.update(delta)
+                last_pbar_bytes = proc_in_bytes
+            pbar.set_postfix_str(
+                f"{mb_s:.2f} MB/s | {files_s:.1f} f/s | {done_files}/{total_files} | "
+                f"conv={converted} skip={skipped} err={len(errors)} | saved={saved_gb:.2f}GiB ({ratio_pct:.1f}%)",
+                refresh=done_files == total_files,
+            )
+        elif force_log or now - last_log >= LOG_INTERVAL_SEC or done_files == total_files:
+            pct = (proc_in_bytes / total_in_bytes * 100.0) if total_in_bytes else 100.0
+            rem_bytes = max(total_in_bytes - proc_in_bytes, 0)
+            eta_s = (rem_bytes / (active_in_bytes / elapsed)) if active_in_bytes > 0 else 0.0
+            print(
+                f"[{pct:5.1f}%] {done_files}/{total_files} | {mb_s:.2f} MB/s | {files_s:.1f} f/s | "
+                f"conv={converted} skip={skipped} err={len(errors)} | saved={saved_gb:.2f} GiB ({ratio_pct:.1f}%) | eta={eta_s:.0f}s",
+                flush=True,
+            )
+            last_log = now
+
+    def _record_result(res: dict, log_large: bool = False) -> None:
+        nonlocal done_files, converted, skipped, proc_in_bytes, conv_in_bytes, conv_out_bytes, skip_bytes
+        done_files += 1
+        in_b = res["in_bytes"]
+        out_b = res["out_bytes"]
+        status = res["status"]
+        if status == "converted":
+            converted += 1
+            conv_in_bytes += in_b
+            conv_out_bytes += out_b
+            if log_large:
+                dt = res.get("elapsed_s", 0.0)
+                staged_tag = "staged" if res.get("staged") else "direct"
+                print(
+                    f"[DONE] {res['file']}: {in_b / (1024 ** 3):.2f} GiB -> "
+                    f"{out_b / (1024 ** 2):.1f} MiB in {dt:.1f}s ({staged_tag})",
+                    flush=True,
+                )
+        elif status == "skipped":
+            skipped += 1
+            skip_bytes += in_b
+        else:
+            err_msg = f"{res['file']}: {res['error']}"
+            if len(errors) < 5 or log_large:
+                print(f"\n[ERROR] {err_msg}", flush=True)
+            errors.append(err_msg)
+        proc_in_bytes += in_b
+        _refresh_progress(force_log=log_large)
+
+    print(
+        f"Scanning {total_files} Step 5 files ({total_in_bytes / (1024 ** 3):.2f} GiB) "
+        f"with {PRECHECK_WORKERS} threads...",
+        flush=True,
+    )
+
+    pending_files: list[tuple[str, int]] = []
+    if all_files:
+        with ThreadPoolExecutor(max_workers=min(PRECHECK_WORKERS, len(all_files))) as pool:
+            fut_to_task = {pool.submit(_is_compact_parquet_fast, path, sz): (path, sz) for path, sz in all_files}
+            for fut in as_completed(fut_to_task):
+                path, sz = fut_to_task[fut]
+                if fut.result():
+                    done_files += 1
+                    skipped += 1
+                    skip_bytes += sz
+                    proc_in_bytes += sz
+                    _refresh_progress()
+                else:
+                    pending_files.append((path, sz))
+    pending_files.sort(key=lambda x: x[1])
+
+    small_tasks = [t for t in pending_files if t[1] < SMALL_THRESHOLD]
+    medium_tasks = [t for t in pending_files if SMALL_THRESHOLD <= t[1] < MEDIUM_THRESHOLD]
+    large_tasks = [t for t in pending_files if MEDIUM_THRESHOLD <= t[1] < XLARGE_THRESHOLD]
+    xlarge_tasks = [t for t in pending_files if t[1] >= XLARGE_THRESHOLD]
+
+    mem_total = _get_mem_total_bytes()
+    mem_desc = f"{mem_total / (1024 ** 3):.1f} GiB" if mem_total else "unknown RAM"
+    print(
+        f"Host: {mem_desc}, {_RUNTIME_CFG['cpu_count']} CPUs | "
+        f"Skipped {skipped} already-compact ({skip_bytes / (1024 ** 3):.2f} GiB) in {time.time() - t0:.1f}s | "
+        f"remaining={len(pending_files)}: small(<50MiB)={len(small_tasks)} ({SMALL_WORKERS}w), "
+        f"med(50-250MiB)={len(medium_tasks)} ({MEDIUM_WORKERS}w), "
+        f"large(250MiB-10GiB)={len(large_tasks)} ({LARGE_WORKERS}w), "
+        f"xlarge(>=10GiB)={len(xlarge_tasks)} ({XLARGE_WORKERS}w)",
+        flush=True,
+    )
+    mp_ctx = multiprocessing.get_context("fork")
+
+    def _run_wave(tasks: list[tuple[str, int]], n_workers: int, allow_solo_retry: bool = True, log_large: bool = False) -> None:
+        if not tasks:
+            return
+        actual_workers = min(n_workers, len(tasks))
+        arrow_threads = max(1, _RUNTIME_CFG["cpu_count"] // actual_workers)
+        wave_rss_limit = WORKER_RSS_LIMIT_BYTES
+        if actual_workers == 1 and mem_total is not None:
+            wave_rss_limit = max(WORKER_RSS_LIMIT_BYTES, int(mem_total * 0.78))
+        task_q = mp_ctx.Queue()
+        for task in tasks:
+            task_q.put(task)
+        for _ in range(actual_workers):
+            task_q.put(None)
+
+        procs = []
+        parent_conns = {}
+        child_conns = []
+        for _ in range(actual_workers):
+            parent_c, child_c = mp_ctx.Pipe(duplex=False)
+            p = mp_ctx.Process(
+                target=_worker_loop,
+                args=(task_q, child_c, STEP5_STAGE_DIR, arrow_threads, wave_rss_limit),
+            )
+            p.start()
+            child_c.close()
+            procs.append(p)
+            parent_conns[p.pid] = parent_c
+            child_conns.append(child_c)
+
+        remaining = len(tasks)
+        in_flight: dict[int, tuple[str, int]] = {}
+        finished_paths: set[str] = set()
+        retired_pids: set[int] = set()
+        lost_items: list[tuple[tuple[str, int], str]] = []
+        proc_by_pid = {p.pid: p for p in procs}
+
+        def _handle_msg(msg) -> None:
+            nonlocal remaining
+            if msg[0] == "start":
+                _, pid, task = msg
+                in_flight[pid] = task
+                if log_large:
+                    print(
+                        f"[START] pid={pid} {os.path.basename(task[0])} "
+                        f"({task[1] / (1024 ** 3):.2f} GiB, arrow_threads={arrow_threads})",
+                        flush=True,
+                    )
+            elif msg[0] == "done":
+                _, pid, drive_path, res = msg
+                in_flight.pop(pid, None)
+                if drive_path not in finished_paths:
+                    finished_paths.add(drive_path)
+                    _record_result(res, log_large=log_large)
+                    remaining -= 1
+
+        def _drain_conn(conn) -> bool:
+            while True:
+                try:
+                    if not conn.poll(0):
+                        return False
+                    _handle_msg(conn.recv())
+                except EOFError:
+                    return True
+
+        try:
+            while remaining > 0:
+                active_conns = [c for pid, c in parent_conns.items() if pid not in retired_pids]
+                if active_conns:
+                    for conn in _mp_wait(active_conns, timeout=0.5):
+                        _drain_conn(conn)
+
+                for pid, p in proc_by_pid.items():
+                    if pid in retired_pids or p.is_alive():
+                        continue
+                    p.join(timeout=1)
+                    conn = parent_conns.get(pid)
+                    if conn is not None:
+                        _drain_conn(conn)
+                    retired_pids.add(pid)
+                    lost_task = in_flight.pop(pid, None)
+                    exit_desc = _format_exitcode(p.exitcode)
+                    if lost_task is not None or (p.exitcode not in (0, None)):
+                        _cleanup_dead_worker_temps(pid, lost_task[0] if lost_task is not None else None)
+                    if lost_task is not None and lost_task[0] not in finished_paths:
+                        finished_paths.add(lost_task[0])
+                        remaining -= 1
+                        lost_items.append((lost_task, exit_desc))
+                        print(
+                            f"\n[WARN] Worker pid={pid} exited unexpectedly ({exit_desc}) "
+                            f"while processing {os.path.basename(lost_task[0])}",
+                            flush=True,
+                        )
+
+                if len(retired_pids) == len(procs) and remaining > 0:
+                    while True:
+                        try:
+                            q_item = task_q.get_nowait()
+                        except _queue.Empty:
+                            break
+                        if q_item is not None and q_item[0] not in finished_paths:
+                            finished_paths.add(q_item[0])
+                            remaining -= 1
+                            lost_items.append((q_item, "no live workers remaining"))
+                    for t in tasks:
+                        if t[0] not in finished_paths:
+                            finished_paths.add(t[0])
+                            remaining -= 1
+                            lost_items.append((t, "worker exited before reporting task start"))
+                    break
+        finally:
+            for p in procs:
+                p.join(timeout=5)
+                if p.is_alive():
+                    p.terminate()
+                    p.join(timeout=2)
+            for conn in parent_conns.values():
+                with contextlib.suppress(Exception):
+                    conn.close()
+            for conn in child_conns:
+                with contextlib.suppress(Exception):
+                    conn.close()
+            with contextlib.suppress(Exception):
+                task_q.close()
+                task_q.cancel_join_thread()
+
+        for lost_task, exit_desc in lost_items:
+            fname = os.path.basename(lost_task[0])
+            if allow_solo_retry and actual_workers > 1:
+                print(f"[INFO] Retrying {fname} solo (1 worker) after worker crash ({exit_desc})...", flush=True)
+                _wait_for_mem()
+                _run_wave([lost_task], n_workers=1, allow_solo_retry=False, log_large=log_large)
+            else:
+                _record_result({
+                    "file": fname,
+                    "status": "error",
+                    "in_bytes": lost_task[1],
+                    "out_bytes": lost_task[1],
+                    "error": f"Worker exited unexpectedly ({exit_desc})",
+                }, log_large=log_large)
+
+    def _run_phase(
+        phase_name: str,
+        tasks: list[tuple[str, int]],
+        n_workers: int,
+        recycle_every: int,
+        log_large: bool = False,
+    ) -> None:
+        if not tasks:
+            return
+        print(
+            f"Starting {phase_name} phase ({len(tasks)} files, {n_workers} workers, recycle={recycle_every})...",
+            flush=True,
+        )
+        wave_size = max(1, n_workers * recycle_every)
+        for start in range(0, len(tasks), wave_size):
+            _run_wave(tasks[start : start + wave_size], n_workers, log_large=log_large)
 
     try:
-        while remaining > 0:
-            active_conns = [c for pid, c in parent_conns.items() if pid not in retired_pids]
-            if active_conns:
-                for conn in _mp_wait(active_conns, timeout=0.5):
-                    _drain_conn(conn)
-
-            for pid, p in proc_by_pid.items():
-                if pid in retired_pids or p.is_alive():
-                    continue
-                p.join(timeout=1)
-                conn = parent_conns.get(pid)
-                if conn is not None:
-                    _drain_conn(conn)
-                retired_pids.add(pid)
-                lost_task = in_flight.pop(pid, None)
-                exit_desc = _format_exitcode(p.exitcode)
-                if lost_task is not None or (p.exitcode not in (0, None)):
-                    _cleanup_dead_worker_temps(pid, lost_task[0] if lost_task is not None else None)
-                if lost_task is not None and lost_task[0] not in finished_paths:
-                    finished_paths.add(lost_task[0])
-                    remaining -= 1
-                    lost_items.append((lost_task, exit_desc))
-                    print(
-                        f"\n[WARN] Worker pid={pid} exited unexpectedly ({exit_desc}) "
-                        f"while processing {os.path.basename(lost_task[0])}"
-                    )
-
-            if len(retired_pids) == len(procs) and remaining > 0:
-                while True:
-                    try:
-                        q_item = task_q.get_nowait()
-                    except _queue.Empty:
-                        break
-                    if q_item is not None and q_item[0] not in finished_paths:
-                        finished_paths.add(q_item[0])
-                        remaining -= 1
-                        lost_items.append((q_item, "no live workers remaining"))
-                for t in tasks:
-                    if t[0] not in finished_paths:
-                        finished_paths.add(t[0])
-                        remaining -= 1
-                        lost_items.append((t, "worker exited before reporting task start"))
-                break
+        _run_phase("small", small_tasks, SMALL_WORKERS, SMALL_RECYCLE)
+        _run_phase("medium", medium_tasks, MEDIUM_WORKERS, MEDIUM_RECYCLE)
+        _run_phase("large", large_tasks, LARGE_WORKERS, 1, log_large=True)
+        _run_phase("xlarge", xlarge_tasks, XLARGE_WORKERS, 1, log_large=True)
     finally:
-        for p in procs:
-            p.join(timeout=5)
-            if p.is_alive():
-                p.terminate()
-                p.join(timeout=2)
-        for conn in parent_conns.values():
-            with contextlib.suppress(Exception):
-                conn.close()
-        for conn in child_conns:
-            with contextlib.suppress(Exception):
-                conn.close()
-        with contextlib.suppress(Exception):
-            task_q.close()
-            task_q.cancel_join_thread()
+        if pbar is not None:
+            pbar.close()
+        shutil.rmtree(STEP5_STAGE_DIR, ignore_errors=True)
 
-    for lost_task, exit_desc in lost_items:
-        fname = os.path.basename(lost_task[0])
-        if allow_solo_retry and actual_workers > 1:
-            print(f"[INFO] Retrying {fname} solo (1 worker) after worker crash ({exit_desc})...")
-            _wait_for_mem()
-            _run_wave([lost_task], n_workers=1, allow_solo_retry=False)
-        else:
-            _record_result({
-                "file": fname,
-                "status": "error",
-                "in_bytes": lost_task[1],
-                "out_bytes": lost_task[1],
-                "error": f"Worker exited unexpectedly ({exit_desc})",
-            })
+    elapsed = max(time.time() - t0, 1e-6)
+    print(
+        f"Done in {elapsed:.1f}s | converted={converted}, skipped={skipped}, errors={len(errors)} | "
+        f"{conv_in_bytes / (1024 ** 3):.2f} GiB -> {conv_out_bytes / (1024 ** 3):.2f} GiB "
+        f"({(conv_in_bytes - conv_out_bytes) / (1024 ** 3):.2f} GiB saved)",
+        flush=True,
+    )
+
+    if errors:
+        print("Sample errors:", errors[:10], flush=True)
+        raise RuntimeError(f"{len(errors)} files failed verification/conversion; originals preserved, re-run cell to resume.")
+
+    if FLUSH_AFTER_CONVERT:
+        from google.colab import drive
+
+        drive.flush_and_unmount()
+        print("Drive flushed and unmounted.", flush=True)
 
 
-def _run_phase(phase_name: str, tasks: list[tuple[str, int]], n_workers: int, recycle_every: int) -> None:
-    if not tasks:
-        return
-    print(f"Starting {phase_name} phase ({len(tasks)} files, {n_workers} workers, recycle={recycle_every})...")
-    wave_size = max(1, n_workers * recycle_every)
-    for start in range(0, len(tasks), wave_size):
-        _run_wave(tasks[start : start + wave_size], n_workers)
-
-
-try:
-    _run_phase("small", small_tasks, SMALL_WORKERS, SMALL_RECYCLE)
-    _run_phase("medium", medium_tasks, MEDIUM_WORKERS, MEDIUM_RECYCLE)
-    _run_phase("large", large_tasks, LARGE_WORKERS, 1)
-finally:
-    if pbar is not None:
-        pbar.close()
-    shutil.rmtree(STEP5_STAGE_DIR, ignore_errors=True)
-
-elapsed = max(time.time() - t0, 1e-6)
-print(
-    f"Done in {elapsed:.1f}s | converted={converted}, skipped={skipped}, errors={len(errors)} | "
-    f"{conv_in_bytes / (1024 ** 3):.2f} GiB -> {conv_out_bytes / (1024 ** 3):.2f} GiB "
-    f"({(conv_in_bytes - conv_out_bytes) / (1024 ** 3):.2f} GiB saved)"
-)
-
-if errors:
-    print("Sample errors:", errors[:10])
-    raise RuntimeError(f"{len(errors)} files failed verification/conversion; originals preserved, re-run cell to resume.")
-
-if FLUSH_AFTER_CONVERT:
-    from google.colab import drive
-
-    drive.flush_and_unmount()
-    print("Drive flushed and unmounted.")
+if __name__ == "__main__":
+    main()

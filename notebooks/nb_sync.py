@@ -564,27 +564,89 @@ _PREFER_TO_DIRECTION = {
 }
 
 
+def _resolve_local_notebook(name_or_path: str, remote_dir: Path) -> Path:
+    """Resolve a notebook name/stem or file path to its canonical ``.ipynb`` path."""
+    if os.sep in name_or_path or "/" in name_or_path or Path(name_or_path).is_absolute():
+        p = Path(name_or_path)
+        return p.parent / f"{_normalize_local_stem(p.name)}.ipynb"
+
+    stem = _normalize_local_stem(name_or_path)
+    in_remote = remote_dir / f"{stem}.ipynb"
+    if in_remote.exists() or (remote_dir / f"{stem}.py").exists():
+        return in_remote
+
+    direct = Path(name_or_path)
+    if direct.exists():
+        return direct.parent / f"{stem}.ipynb"
+
+    return in_remote
+
+
+def _is_percent_notebook_py(py_path: Path) -> bool:
+    """Return True if *py_path* exists and uses percent-format ``# %%`` notebook cells."""
+    if not py_path.exists():
+        return False
+    text = py_path.read_text(encoding="utf-8")
+    if text.startswith(_BANNER_LINE):
+        return True
+    return any(_CELL_HEADER_RE.match(line) for line in text.splitlines())
+
+
+def _bootstrap_ipynb_from_py(py_path: Path, ipynb_path: Path, state_path: Path) -> None:
+    """Create an initial ``.ipynb`` and ``.outputs.md`` from a percent-format ``.py`` file."""
+    py_text = py_path.read_text(encoding="utf-8")
+    nb = py_to_notebook(py_text, base_nb=None)
+    _atomic_write_text(ipynb_path, json.dumps(nb, indent=2, ensure_ascii=False) + "\n")
+    stem = ipynb_path.stem
+    assets_dir = ipynb_path.with_name(f"{stem}_assets")
+    outputs_path = ipynb_path.with_name(f"{stem}.outputs.md")
+    _atomic_write_text(outputs_path, render_outputs_md(nb, assets_dir=assets_dir, assets_rel_dir=assets_dir.name))
+    state = load_state(state_path)
+    entry = state["notebooks"].setdefault(
+        stem,
+        {"remote_path": None, "ipynb_sha256": None, "py_sha256": None},
+    )
+    entry["ipynb_sha256"] = _sha256_bytes(ipynb_path.read_bytes())
+    entry["py_sha256"] = _sha256_bytes(py_path.read_bytes())
+    save_state(state_path, state)
+
+
+def _ensure_ipynb_ready(ipynb_path: Path, state_path: Path, prefer: str | None = None) -> str:
+    """Ensure *ipynb_path* exists and is synced with any pending ``.py`` edits."""
+    if ipynb_path.exists():
+        result = sync_notebook_pair(
+            ipynb_path,
+            state_path,
+            force_direction=_PREFER_TO_DIRECTION[prefer],
+        )
+        if result == "conflict":
+            raise RuntimeError(
+                f"Conflict between {ipynb_path.name} and {ipynb_path.stem}.py; "
+                "pass --prefer py or --prefer ipynb"
+            )
+        return result
+
+    py_path = ipynb_path.with_suffix(".py")
+    if _is_percent_notebook_py(py_path):
+        _bootstrap_ipynb_from_py(py_path, ipynb_path, state_path)
+        return "py_to_ipynb"
+    if py_path.exists():
+        raise FileNotFoundError(
+            f"Local notebook not found: {ipynb_path} "
+            f"({py_path} has no '# %%' cells; run plain scripts directly with `colab run {py_path}`)"
+        )
+    raise FileNotFoundError(f"Local notebook not found: {ipynb_path}")
+
+
 def sync_named_notebook(
     name: str,
     remote_dir: Path,
     prefer: str | None = None,
 ) -> str:
-    """Sync a local notebook pair by name, optionally resolving conflicts via *prefer*."""
-    stem = _normalize_local_stem(name)
-    ipynb_path = remote_dir / f"{stem}.ipynb"
-    if not ipynb_path.exists():
-        raise FileNotFoundError(f"Local notebook not found: {ipynb_path}")
-    state_path = remote_dir / ".nb_sync_state.json"
-    result = sync_notebook_pair(
-        ipynb_path,
-        state_path,
-        force_direction=_PREFER_TO_DIRECTION[prefer],
-    )
-    if result == "conflict":
-        raise RuntimeError(
-            f"Conflict between {ipynb_path.name} and {stem}.py; pass --prefer py or --prefer ipynb"
-        )
-    return result
+    """Sync a local notebook pair by name or path, optionally resolving conflicts via *prefer*."""
+    ipynb_path = _resolve_local_notebook(name, remote_dir)
+    state_path = ipynb_path.parent / ".nb_sync_state.json"
+    return _ensure_ipynb_ready(ipynb_path, state_path, prefer=prefer)
 
 
 def push_notebook(
@@ -595,12 +657,12 @@ def push_notebook(
     prefer: str | None = None,
 ) -> str:
     """Sync pending .py edits into .ipynb and upload to Google Drive via ``rclone copyto``."""
-    stem = _normalize_local_stem(name)
-    ipynb_path = remote_dir / f"{stem}.ipynb"
+    ipynb_path = _resolve_local_notebook(name, remote_dir)
     if not ipynb_path.exists():
         raise FileNotFoundError(f"Local notebook not found: {ipynb_path}")
 
-    state_path = remote_dir / ".nb_sync_state.json"
+    stem = ipynb_path.stem
+    state_path = ipynb_path.parent / ".nb_sync_state.json"
     state = load_state(state_path)
     entry = state["notebooks"].get(stem, {})
     target_remote = remote_path or entry.get("remote_path")
@@ -609,16 +671,7 @@ def push_notebook(
             f"No remote Drive path recorded for '{stem}'; pass --remote gdrive:..."
         )
 
-    sync_result = sync_notebook_pair(
-        ipynb_path,
-        state_path,
-        force_direction=_PREFER_TO_DIRECTION[prefer],
-    )
-    if sync_result == "conflict":
-        raise RuntimeError(
-            f"Conflict between {ipynb_path.name} and {stem}.py; "
-            f"pass --prefer py (keep local .py) or --prefer ipynb (keep .ipynb)"
-        )
+    _ensure_ipynb_ready(ipynb_path, state_path, prefer=prefer)
 
     _run_rclone(["rclone", "copyto", str(ipynb_path), target_remote], runner=runner)
 
@@ -631,6 +684,154 @@ def push_notebook(
         save_state(state_path, updated_state)
 
     return target_remote
+
+
+def resolve_colab_bin(colab_bin: str | None = None) -> str:
+    """Locate the ``colab`` CLI executable or raise an actionable error."""
+    if colab_bin:
+        found = shutil.which(colab_bin)
+        if found:
+            return found
+        candidate = Path(colab_bin)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+        raise RuntimeError(f"colab binary not found: {colab_bin}")
+
+    found = shutil.which("colab")
+    if found:
+        return found
+
+    local_bin = Path.home() / ".local" / "bin" / "colab"
+    if local_bin.is_file() and os.access(local_bin, os.X_OK):
+        return str(local_bin)
+
+    raise RuntimeError(
+        "colab CLI not found on PATH; install with `uv tool install google-colab-cli`"
+    )
+
+
+def _colab_base_cmd(
+    colab_exe: str,
+    auth: str | None = None,
+    config: Path | None = None,
+) -> list[str]:
+    cmd = [colab_exe]
+    if auth:
+        cmd.extend(["--auth", auth])
+    if config is not None:
+        cmd.extend(["--config", str(config)])
+    return cmd
+
+
+def _colab_session_exists(base_cmd: list[str], session_name: str, runner) -> bool:
+    proc = runner(
+        base_cmd + ["status", "-s", session_name],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return proc.returncode == 0
+
+
+def run_notebook(
+    target: str,
+    remote_dir: Path,
+    *,
+    session: str | None = None,
+    gpu: str | None = None,
+    tpu: str | None = None,
+    high_mem: bool = False,
+    keep: bool = False,
+    drivemount: bool = False,
+    timeout: float | None = None,
+    env_vars: list[str] | None = None,
+    auth: str | None = None,
+    config: Path | None = None,
+    prefer: str | None = None,
+    push: bool = False,
+    remote_path: str | None = None,
+    colab_bin: str | None = None,
+    colab_runner=None,
+    rclone_runner=None,
+) -> tuple[Path, int]:
+    """Sync local .py edits, run a notebook on Colab via ``colab exec``, and sync outputs back."""
+    ipynb_path = _resolve_local_notebook(target, remote_dir)
+    work_dir = ipynb_path.parent
+    state_path = work_dir / ".nb_sync_state.json"
+    _ensure_ipynb_ready(ipynb_path, state_path, prefer=prefer)
+
+    colab_exe = resolve_colab_bin(colab_bin)
+    base_cmd = _colab_base_cmd(colab_exe, auth=auth, config=config)
+    run_fn = colab_runner or subprocess.run
+
+    session_name = session or f"nb-{uuid.uuid4().hex[:6]}"
+    created_session = False
+
+    if session is not None and _colab_session_exists(base_cmd, session_name, run_fn):
+        print(f"[nb_sync] Reusing active Colab session '{session_name}'")
+    else:
+        new_cmd = base_cmd + ["new", "-s", session_name]
+        if gpu:
+            new_cmd.extend(["--gpu", gpu])
+        if tpu:
+            new_cmd.extend(["--tpu", tpu])
+        if high_mem:
+            new_cmd.append("--high-mem")
+        new_proc = run_fn(new_cmd, check=False)
+        if new_proc.returncode != 0:
+            raise RuntimeError(f"colab new failed (exit {new_proc.returncode})")
+        created_session = True
+
+    output_ipynb = ipynb_path.with_name(f"{ipynb_path.stem}_output.ipynb")
+    exec_ran = False
+    exec_rc = 1
+
+    try:
+        if drivemount:
+            dm_proc = run_fn(base_cmd + ["drivemount", "-s", session_name], check=False)
+            if dm_proc.returncode != 0:
+                raise RuntimeError(f"colab drivemount failed (exit {dm_proc.returncode})")
+
+        if output_ipynb.exists():
+            output_ipynb.unlink()
+
+        exec_cmd = base_cmd + ["exec", "-s", session_name, "-f", str(ipynb_path)]
+        if timeout is not None:
+            exec_cmd.extend(["--timeout", str(timeout)])
+        for item in env_vars or []:
+            exec_cmd.extend(["--env", item])
+
+        exec_ran = True
+        exec_proc = run_fn(exec_cmd, check=False)
+        exec_rc = exec_proc.returncode
+    finally:
+        if exec_ran and output_ipynb.exists():
+            os.replace(output_ipynb, ipynb_path)
+            sync_notebook_pair(ipynb_path, state_path, force_direction="ipynb_to_py")
+            stem = ipynb_path.stem
+            print(
+                f"[nb_sync] Synced Colab outputs -> {ipynb_path}, "
+                f"{work_dir / f'{stem}.py'}, {work_dir / f'{stem}.outputs.md'}"
+            )
+
+        if created_session and not keep:
+            stop_proc = run_fn(base_cmd + ["stop", "-s", session_name], check=False)
+            if stop_proc.returncode != 0:
+                print(
+                    f"Warning: failed to stop Colab session '{session_name}' "
+                    f"(exit {stop_proc.returncode}); run `colab stop -s {session_name}`",
+                    file=sys.stderr,
+                )
+
+    if push and exec_rc == 0:
+        push_notebook(
+            ipynb_path.stem,
+            work_dir,
+            runner=rclone_runner,
+            remote_path=remote_path,
+        )
+
+    return ipynb_path, exec_rc
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -675,6 +876,31 @@ def _build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--interval", type=float, default=0.5, help="Poll interval in seconds")
     p_watch.add_argument("--once", action="store_true", help="Run a single sync pass and exit")
 
+    p_run = sub.add_parser(
+        "run",
+        parents=[common],
+        help="Run a notebook on Colab via colab CLI and sync outputs back to .ipynb / .py / .outputs.md",
+    )
+    p_run.add_argument("target", help="Notebook stem/name in --dir or path to .ipynb / percent .py")
+    p_run.add_argument("-s", "--session", default=None, help="Colab session name (reuses if active)")
+    p_run.add_argument("--gpu", default=None, help="GPU accelerator (T4, L4, G4, H100, A100)")
+    p_run.add_argument("--tpu", default=None, help="TPU accelerator (v5e1, v6e1)")
+    p_run.add_argument("--high-mem", action="store_true", help="Request high-RAM runtime shape")
+    p_run.add_argument("--keep", action="store_true", help="Keep newly created Colab session running")
+    p_run.add_argument("--drivemount", action="store_true", help="Mount Google Drive on session before running")
+    p_run.add_argument("--timeout", type=float, default=None, help="Idle timeout in seconds for colab exec (0 = no limit)")
+    p_run.add_argument("--env", action="append", default=None, help="Remote env var KEY=VALUE (repeatable)")
+    p_run.add_argument("--auth", choices=("oauth2", "adc"), default=None, help="colab CLI auth strategy")
+    p_run.add_argument("--config", type=Path, default=None, help="Path to colab CLI sessions.json")
+    p_run.add_argument(
+        "--prefer",
+        choices=("py", "ipynb"),
+        default=None,
+        help="Resolve pre-run conflicts by preferring .py or .ipynb",
+    )
+    p_run.add_argument("--push", action="store_true", help="Push synced .ipynb to Google Drive on success")
+    p_run.add_argument("--remote", default=None, help="Explicit gdrive: destination path when using --push")
+
     return parser
 
 
@@ -707,12 +933,33 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "sync":
             result = sync_named_notebook(args.name, args.dir, prefer=args.prefer)
-            print(f"{result}: {_normalize_local_stem(args.name)}")
+            stem = _normalize_local_stem(args.name)
+            print(f"{result}: {stem}")
             return 0
 
         if args.command == "watch":
             watch_directory(args.dir, interval=args.interval, once=args.once)
             return 0
+
+        if args.command == "run":
+            _, rc = run_notebook(
+                args.target,
+                args.dir,
+                session=args.session,
+                gpu=args.gpu,
+                tpu=args.tpu,
+                high_mem=args.high_mem,
+                keep=args.keep,
+                drivemount=args.drivemount,
+                timeout=args.timeout,
+                env_vars=args.env,
+                auth=args.auth,
+                config=args.config,
+                prefer=args.prefer,
+                push=args.push,
+                remote_path=args.remote,
+            )
+            return rc
     except (RuntimeError, ValueError, FileNotFoundError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

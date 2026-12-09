@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build `notebooks/eda/eda.py` (synced locally via `nb_sync.py sync` to `eda.ipynb` for manual Google Colab upload & execution), analyzing only high-signal pipeline stages (Funnel, Step 3, Step 5, Step 6, Step 7) while caching intermediate summaries on Drive, applying `exploratory-data-analysis`, `data-visualization`, `data-storytelling`, and `data-analysis` best practices, and verifying all helper & chart logic locally via `uv` + `unittest`.
+**Goal:** Build and run `notebooks/eda/eda.py` locally step by step (via `uv` / VS Code `# %%` interactive cells — no Google Colab or notebook syncing), analyzing only high-signal pipeline stages (Funnel, Step 3, Step 5, Step 6, Step 7) while caching intermediate summaries locally under `data/eda_cache/`, applying `exploratory-data-analysis`, `data-visualization`, `data-storytelling`, and `data-analysis` best practices, and verifying all helper & chart logic via `uv` + `unittest`.
 
-**Architecture:** A single self-contained percent-format notebook (`notebooks/eda/eda.py`) managed by `notebooks/nb_sync.py`. Because the user manually uploads `eda.ipynb` to Google Drive and runs it on Colab without cloning the local repository inside Colab, all pure-Python helpers (Drive mount/path discovery, scope/observational-unit banners, robust distribution & sensitivity tables, data-quality overviews, manifest normalizer, patch classifier, compact Step 5 index reader, Step 7 filter, split diagnostics, accessible Matplotlib helpers) live inside dedicated helper cells in `eda.py`, are imported/exec'd in `tests/test_eda_notebook.py` for fast local TDD against synthetic Parquet fixtures and `reports/example-sample/`, and persist stage caches to `/content/drive/MyDrive/Data Science/colab_outputs/eda_cache/`.
+**Architecture:** A single self-contained percent-format analysis script (`notebooks/eda/eda.py`) with CLI `--stage` dispatch and `# %%` interactive cells. All pure-Python helpers (local path discovery, scope/observational-unit banners, robust distribution & sensitivity tables, data-quality overviews, manifest normalizer, patch classifier, compact Step 5 index reader, Step 7 filter, split diagnostics, accessible Matplotlib helpers) live in `eda.py`, are imported/exec'd in `tests/test_eda_notebook.py` for fast local TDD against synthetic Parquet fixtures and `reports/example-sample/`, persist stage caches to `data/eda_cache/`, and save publication figures to `notebooks/eda/assets/`.
 
-**Tech Stack:** Python 3.11+, PyArrow (`pyarrow.parquet`, `pyarrow.compute`), DuckDB, Pandas, NumPy, Matplotlib, Seaborn, `notebooks/nb_sync.py`, `uv` (local isolated verification).
+**Tech Stack:** Python 3.11+, PyArrow (`pyarrow.parquet`, `pyarrow.compute`), DuckDB, Pandas, NumPy, Matplotlib, Seaborn, `uv`, `rclone` (to pull `data/step*_output/` locally when needed).
 
 **Spec:** `docs/superpowers/specs/2026-12-09-eda-notebook-design.md`
 
@@ -14,10 +14,10 @@
 
 ## Global Constraints
 
-- **Notebook workflow (`AGENTS.md`):** Never read or edit raw `*.ipynb` directly. Edit `notebooks/eda/eda.py` using `# %% [markdown id=...]` / `# %% [code id=...]` cells and sync locally via `python3 notebooks/nb_sync.py sync notebooks/eda/eda.py`.
-- **Self-contained manual Colab execution:** `notebooks/eda/eda.py` must not import from `src/` at runtime on Colab. Stage 0 handles `google.colab.drive.mount("/content/drive")` cleanly for manual Colab runs. Local tests run via `uv run --offline --no-project --with pyarrow --with duckdb --with pandas --with numpy --with matplotlib --with seaborn python -m unittest tests/test_eda_notebook.py -v`.
-- **Anti-goal (455.8 GB Step 5):** Never materialize or decode `negative_codes` across all Step 5 repos; read only `kind=0`/`kind=1`/`kind=2` index metadata (`COMPACT_SCHEMA`) or non-code columns + `list_value_length(negative_ids)` (`PAIRS_SCHEMA`).
-- **EDA, Visualization & Storytelling rigor:** Raw data on Drive is strictly read-only. Every stage explicitly states its **observational unit** (`repo`, `PR`, `task`, `pair`), **scanned scope / truncation banner** (never silently extrapolating), **Data Overview / Quality table**, **classical (`mean`, `SD`) + robust (`median`, `IQR`, `MAD`, `p90`, `p99`, `5% trimmed mean`, `log1p median`) sensitivity**, and separates structural absence from failure and true zero. Charts use `seaborn-v0_8-whitegrid` at `150 DPI`, `sns.color_palette("colorblind")` + purposeful grey-vs-accent highlighting, insight-led titles + scope subtitles, direct labels, zero-based bars, clean spines, and companion printed summary tables.
+- **Local-first workflow:** Work directly in `notebooks/eda/eda.py` using `# %%` cells and `argparse` (`--stage`). Do not use notebook syncing or raw `.ipynb` files. Run tests and stages locally via `uv run --offline --no-project --with pyarrow --with duckdb --with pandas --with numpy --with matplotlib --with seaborn ...`.
+- **Self-contained analysis script:** Keep pure helper functions grouped at the top of `notebooks/eda/eda.py` (without top-level side effects when exec'd/imported by `tests/test_eda_notebook.py`) so tests run fast against synthetic fixtures.
+- **Anti-goal (455.8 GB raw Step 5 / local SSD efficiency):** Even with compacted `step5_output` (~1.872 GiB), never materialize or decode `negative_codes` across all Step 5 repos; read only `kind=0`/`kind=1`/`kind=2` index metadata (`COMPACT_SCHEMA`) or non-code columns + `list_value_length(negative_ids)` (`PAIRS_SCHEMA`).
+- **EDA, Visualization & Storytelling rigor:** Raw data under `data/` is strictly read-only. Every stage explicitly states its **observational unit** (`repo`, `PR`, `task`, `pair`), **scanned scope / truncation banner** (never silently extrapolating), **Data Overview / Quality table**, **classical (`mean`, `SD`) + robust (`median`, `IQR`, `MAD`, `p90`, `p99`, `5% trimmed mean`, `log1p median`) sensitivity**, and separates structural absence from failure and true zero. Charts use `seaborn-v0_8-whitegrid` at `150 DPI`, `sns.color_palette("colorblind")` + purposeful grey-vs-accent highlighting, insight-led titles + scope subtitles, direct labels, zero-based bars, clean spines, and companion printed/saved summary tables.
 - **0-indexed ranks:** Step 6 `positive_code_rank` and `negative_code_rank` are 0-indexed (`0` = top-1); Step 7 keeps `0 <= positive_code_rank <= 10` and `3 <= neg_rank <= 25` with `>= 1` negative.
 - **Manifest normalization:** Ignore stale top-level totals in `step6`/`step7` manifests; sum `repos[*].instances_count` directly. Treat `step5_gdrive_manifest.json` `task_count` as Step 3 tasks (not Step 5 pairs).
 
@@ -38,7 +38,7 @@
 - Create: `tests/test_eda_notebook.py`
 
 **Interfaces:**
-- Produces (inside `# %% [code id=stage0_helpers]` of `notebooks/eda/eda.py`, guarded so importing/exec'ing helpers does not run Colab Drive I/O):
+- Produces (inside `# %% [code id=stage0_helpers]` of `notebooks/eda/eda.py`, guarded so importing/exec'ing helpers does not run local I/O or CLI execution):
   - `normalize_repo_stem(repo_or_filename: str) -> str`
   - `summarize_manifests(m5: dict, m6: dict, m7: dict) -> dict`
   - `compute_gini(values: list[float] | np.ndarray) -> float`
@@ -71,21 +71,21 @@ Expected: FAIL with `FileNotFoundError` for `notebooks/eda/eda.py`.
 1. Create `notebooks/eda/eda.py` with:
    - Narrative executive markdown header explaining Setup → Conflict → Resolution across the pipeline, **Observational Unit Hierarchy** (`Repo` vs. `PR` vs. `Task/instance_id` vs. `Modified-Function Pair`), and Analysis Status (read-only, exploratory, non-causal).
    - Stage 0 `# EDA_HELPERS` cell with all normalized/statistical/quality/theme helpers (colorblind palette `['#4C72B0', '#DD8452', '#55A868', '#C44E52', '#8172B3', '#937860']`, `seaborn-v0_8-whitegrid`, `150 DPI`, clean top/right spines, grey-vs-accent highlight helper).
-   - Stage 0 Colab Drive mount & discovery cell (`google.colab.drive.mount("/content/drive")` inside `IN_COLAB`, auto-detecting `Data Science/data` + `colab_outputs/eda_cache`, plus listing local manifest staging `eda_cache/manifests/`).
-   - Stage 1 analysis cells computing `stage1_repo_funnel.parquet` from staged manifests + live Drive folder inventory, outputting:
+   - Stage 0 local path discovery (`DATA_DIR = Path("data")`, `CACHE_DIR = Path("data/eda_cache")`, `ASSETS_DIR = Path("notebooks/eda/assets")`, scanning available local folders/manifests).
+   - Stage 1 analysis functions/cells computing `data/eda_cache/stage1_repo_funnel.parquet` from local manifests (`data/step{5,6,7}_gdrive_manifest.json`) + local `step*_output` inventory, saving PNGs to `notebooks/eda/assets/` and outputting:
      1. Scope Banner + Funnel Data Overview table + Robust Distribution Sensitivity table (Mean/SD vs Median/IQR/MAD + 5% trimmed mean of per-repo instances at Steps 5/6/7).
      2. **Chart 1A (Narrative Funnel):** Stage-by-stage repository & item attrition with direct % survival annotations and step-to-step drop highlights (using spotlight accent color vs. muted grey baseline).
      3. **Chart 1B (Repository Skew & Tail Concentration):** Side-by-side Lorenz curve (with Gini annotation + top-1% / top-10% share callout) and horizontal sorted Repo Tier composition (`zero`, `1-5`, `6-30`, `31-100`, `>100` instances), separating structural 0-pair repos cleanly.
      4. **Chart 1C (14 Excluded Repos Anatomy):** Log-scale horizontal bar breakdown separating the 7 tiny 0-pair/non-Python repos vs. the 7 multi-GB Python mega-repos (`ray`, `statsmodels`, `sympy`, `tensorflow`, `twisted`, `wxWidgets__Phoenix`, `xarray`), with clear "ML-team split decision pinned" callout.
 
-- [ ] **Step 4: Run local tests and verify `.py` -> `.ipynb` sync**
+- [ ] **Step 4: Run local unit tests and execute Stage 1 on real local manifests**
 
 Run:
 ```bash
 uv run --offline --no-project --with pyarrow --with duckdb --with pandas --with numpy --with matplotlib --with seaborn python -m unittest tests/test_eda_notebook.py -v
-python3 notebooks/nb_sync.py sync notebooks/eda/eda.py
+uv run --offline --no-project --with pyarrow --with duckdb --with pandas --with numpy --with matplotlib --with seaborn python notebooks/eda/eda.py --stage 1
 ```
-Expected: All tests PASS and `notebooks/eda/eda.ipynb` cleanly generated for manual Colab upload.
+Expected: All tests PASS, `data/eda_cache/stage1_repo_funnel.parquet` written, and Stage 1 figures saved in `notebooks/eda/assets/`.
 
 ---
 
@@ -96,7 +96,7 @@ Expected: All tests PASS and `notebooks/eda/eda.ipynb` cleanly generated for man
 - Modify: `tests/test_eda_notebook.py`
 
 **Interfaces:**
-- Consumes: Stage 0 cache helpers + `step3_output/tasks/` and `step3_output/prs/` on Drive.
+- Consumes: Stage 0 cache helpers + local `data/step3_output/tasks/` and `data/step3_output/prs/` (pulled via `rclone` if not yet present).
 - Produces (in `# EDA_HELPERS`):
   - `classify_issue_text(text: str | None) -> dict` (returns `char_len`, `word_len`, `has_code_block`, `has_traceback`, `has_url_or_path`, `is_short_lt20`)
   - `extract_hints_and_ovr(hints_text: str | None, ovr_json: str | None) -> dict` (returns `has_hints`, `hints_chars`, `hints_from_ovr`, `ovr_keys`)
@@ -111,10 +111,10 @@ Test `classify_issue_text` (traceback + fenced code vs short `<20` word issue), 
 Run: `python3 -m unittest tests/test_eda_notebook.py -v`
 Expected: FAIL with `KeyError: 'classify_patch_anatomy'`.
 
-- [ ] **Step 3: Implement Stage 2 helpers and Colab analysis cells in `notebooks/eda/eda.py`**
+- [ ] **Step 3: Implement Stage 2 helpers and local analysis cells in `notebooks/eda/eda.py`**
 
 - Add `classify_issue_text`, `extract_hints_and_ovr`, `classify_patch_anatomy` to `# EDA_HELPERS`.
-- Add Stage 2 cells scanning `step3_output/tasks/*.parquet` (plus `.jsonl.all` fallback if present) and counting PRs in `step3_output/prs/` for PR→task yield. Log exact scanned file/row scope and support `STEP3_MAX_FILES` (default `None` for full scan; switchable if Drive latency requires stratified cap).
+- Add Stage 2 cells scanning `data/step3_output/tasks/*.parquet` (plus `.jsonl.all` fallback if present) and counting PRs in `data/step3_output/prs/` for PR→task yield. Log exact scanned file/row scope and support `STEP3_MAX_FILES` (default `None` for full scan; switchable for fast bounded runs).
 - Save `stage2_step3_task_stats.parquet` to `CACHE_DIR` and plot: (a) issue completeness composition (`has_code_block`, `has_traceback`, `<20` words), (b) `hints_text` availability & length ratio (highlighting context dropped in Step 5), (c) patch anatomy breakdown (`TODO.md` #2 prediction of Step 5 survival vs. drop) & `test_patch` coverage.
 
 - [ ] **Step 4: Run local tests**
@@ -122,14 +122,14 @@ Expected: FAIL with `KeyError: 'classify_patch_anatomy'`.
 Run: `python3 -m unittest tests/test_eda_notebook.py -v`
 Expected: PASS.
 
-- [ ] **Step 5: Sync Stage 2 locally & prepare for manual Colab run**
+- [ ] **Step 5: Verify Stage 2 locally on `data/step3_output` and inspect outputs**
 
 Run:
 ```bash
 uv run --offline --no-project --with pyarrow --with duckdb --with pandas --with numpy --with matplotlib --with seaborn python -m unittest tests/test_eda_notebook.py -v
-python3 notebooks/nb_sync.py sync notebooks/eda/eda.py
+uv run --offline --no-project --with pyarrow --with duckdb --with pandas --with numpy --with matplotlib --with seaborn python notebooks/eda/eda.py --stage 2
 ```
-Upload `notebooks/eda/eda.ipynb` to Google Colab and verify Stage 2 outputs (`stage2_step3_task_stats.parquet` + insight figures + companion tables).
+Inspect printed Stage 2 summary tables, `data/eda_cache/stage2_step3_task_stats.parquet`, and PNGs in `notebooks/eda/assets/`.
 
 ---
 
@@ -140,7 +140,7 @@ Upload `notebooks/eda/eda.ipynb` to Google Colab and verify Stage 2 outputs (`st
 - Modify: `tests/test_eda_notebook.py`
 
 **Interfaces:**
-- Consumes: `stage2_step3_task_stats.parquet` + `step5_output/*.parquet` on Drive.
+- Consumes: `data/eda_cache/stage2_step3_task_stats.parquet` + local `data/step5_output/*.parquet`.
 - Produces (in `# EDA_HELPERS`):
   - `read_step5_index_metadata(parquet_path: str) -> list[dict]` — returns per-pair rows with keys `repo`, `instance_id`, `positive_id`, `query_hash`, `query_chars`, `query_words`, `neg_pool_size` **without ever materializing `negative_codes`**. Handles `COMPACT_SCHEMA` (even when `kind` row-group stats are missing or `neg_pool_idx == -1`), `PAIRS_SCHEMA`, and 0-row Parquet files.
 
@@ -157,10 +157,10 @@ Assert `read_step5_index_metadata` returns identical `repo`, `instance_id`, `pos
 Run: `python3 -m unittest tests/test_eda_notebook.py -v`
 Expected: FAIL with `KeyError: 'read_step5_index_metadata'`.
 
-- [ ] **Step 3: Implement Stage 3 helpers and Colab analysis cells in `notebooks/eda/eda.py`**
+- [ ] **Step 3: Implement Stage 3 helpers and local analysis cells in `notebooks/eda/eda.py`**
 
 - Add `read_step5_index_metadata` to `# EDA_HELPERS` using `pq.ParquetFile` metadata/row-group stats for `COMPACT_SCHEMA` (`kind` column filtering fallback when mixed) and projected non-code columns + `pc.list_value_length` for `PAIRS_SCHEMA`.
-- Add Stage 3 cells iterating `step5_output/*.parquet`, saving `stage3_step5_pair_stats.parquet` and `stage3_step5_task_survival.parquet` (joined with `stage2_step3_task_stats.parquet` on normalized `(repo_stem, instance_id)`).
+- Add Stage 3 functions/cells iterating `data/step5_output/*.parquet`, saving `data/eda_cache/stage3_step5_pair_stats.parquet` and `data/eda_cache/stage3_step5_task_survival.parquet` (joined with `stage2_step3_task_stats.parquet` on normalized `(repo_stem, instance_id)`).
 - Plot: (a) observed Step 3 → Step 5 survival rate by Stage 2 `patch_category` (answering `TODO.md` #2 empirically), (b) modified functions per surviving task (`pairs per instance_id`), (c) candidate pool size (`neg_pool_size`) distribution (log scale) + duplicate `query` / `(repo, query, positive_id)` summary.
 
 - [ ] **Step 4: Run local tests**
@@ -168,14 +168,14 @@ Expected: FAIL with `KeyError: 'read_step5_index_metadata'`.
 Run: `python3 -m unittest tests/test_eda_notebook.py -v`
 Expected: PASS.
 
-- [ ] **Step 5: Sync Stage 3 locally & prepare for manual Colab run**
+- [ ] **Step 5: Run Stage 3 locally and verify memory & outputs**
 
 Run:
 ```bash
 uv run --offline --no-project --with pyarrow --with duckdb --with pandas --with numpy --with matplotlib --with seaborn python -m unittest tests/test_eda_notebook.py -v
-python3 notebooks/nb_sync.py sync notebooks/eda/eda.py
+uv run --offline --no-project --with pyarrow --with duckdb --with pandas --with numpy --with matplotlib --with seaborn python notebooks/eda/eda.py --stage 3
 ```
-Upload `notebooks/eda/eda.ipynb` to Google Colab and verify Stage 3 RAM stays low and caches (`stage3_step5_pair_stats.parquet`, `stage3_step5_task_survival.parquet`) + charts match expectations.
+Verify low peak RAM, cached `data/eda_cache/stage3_step5_*.parquet`, and saved Stage 3 charts in `notebooks/eda/assets/`.
 
 ---
 
@@ -186,7 +186,7 @@ Upload `notebooks/eda/eda.ipynb` to Google Colab and verify Stage 3 RAM stays lo
 - Modify: `tests/test_eda_notebook.py`
 
 **Interfaces:**
-- Consumes: `stage3_step5_task_survival.parquet` + `step6_output/*.parquet` on Drive.
+- Consumes: `data/eda_cache/stage3_step5_task_survival.parquet` + local `data/step6_output/*.parquet`.
 - Produces (in `# EDA_HELPERS`):
   - `extract_file_and_module(func_id: str) -> tuple[str, str]` (splits `pkg/sub/file.py/Class/method` or `pkg/sub/file.py/func` into `file_path="pkg/sub/file.py"` and `top_module="pkg/sub"` or `"pkg"`)
   - `summarize_step6_record(rec: dict) -> dict` (computes `score_margin`, `top3_same_file_collision`, `top3_same_module_collision` for ranks `0..2`, handling empty `negative_code_scores` and `positive_code_rank == 0`).
@@ -200,7 +200,7 @@ Test `extract_file_and_module` (method in class, top-level function, root-level 
 Run: `python3 -m unittest tests/test_eda_notebook.py -v`
 Expected: FAIL with `KeyError: 'summarize_step6_record'`.
 
-- [ ] **Step 3: Implement Stage 4 helpers and Colab analysis cells in `notebooks/eda/eda.py`**
+- [ ] **Step 3: Implement Stage 4 helpers and local analysis cells in `notebooks/eda/eda.py`**
 
 - Add `extract_file_and_module` and `summarize_step6_record` to `# EDA_HELPERS`.
 - Add Stage 4 cells projecting non-code columns from `step6_output/*.parquet` (`instance_id`, `repo`, `positive_id`, `positive_code_score`, `positive_code_rank`, `negative_ids`, `negative_code_scores`, `negative_code_rank`, `query` length), saving `stage4_step6_instance_stats.parquet`.
@@ -211,14 +211,14 @@ Expected: FAIL with `KeyError: 'summarize_step6_record'`.
 Run: `python3 -m unittest tests/test_eda_notebook.py -v`
 Expected: PASS.
 
-- [ ] **Step 5: Sync Stage 4 locally & prepare for manual Colab run**
+- [ ] **Step 5: Run Stage 4 locally and verify outputs**
 
 Run:
 ```bash
 uv run --offline --no-project --with pyarrow --with duckdb --with pandas --with numpy --with matplotlib --with seaborn python -m unittest tests/test_eda_notebook.py -v
-python3 notebooks/nb_sync.py sync notebooks/eda/eda.py
+uv run --offline --no-project --with pyarrow --with duckdb --with pandas --with numpy --with matplotlib --with seaborn python notebooks/eda/eda.py --stage 4
 ```
-Upload `notebooks/eda/eda.ipynb` to Google Colab and verify Stage 4 figures, companion tables, and `stage4_step6_instance_stats.parquet`.
+Inspect Stage 4 figures in `notebooks/eda/assets/`, companion tables, and `data/eda_cache/stage4_step6_instance_stats.parquet`.
 
 ---
 
@@ -251,13 +251,13 @@ Expected: FAIL with `KeyError: 'filter_step7_flags'`.
 
 - [ ] **Step 4: Run full local test suite via `uv`**
 
-Run: `uv run --offline --no-project --with pyarrow --with duckdb --with pandas --with numpy --with matplotlib --with seaborn python -m unittest tests/test_eda_notebook.py tests/test_pipeline_steps.py tests/test_nb_sync.py -v`
+Run: `uv run --offline --no-project --with pyarrow --with duckdb --with pandas --with numpy --with matplotlib --with seaborn python -m unittest tests/test_eda_notebook.py tests/test_pipeline_steps.py -v`
 Expected: PASS across all tests.
 
-- [ ] **Step 5: Sync final notebook locally for manual Colab execution**
+- [ ] **Step 5: Run Stage 5 locally & verify final report and artifacts**
 
 Run:
 ```bash
-python3 notebooks/nb_sync.py sync notebooks/eda/eda.py
+uv run --offline --no-project --with pyarrow --with duckdb --with pandas --with numpy --with matplotlib --with seaborn python notebooks/eda/eda.py --stage 5
 ```
-Hand off `notebooks/eda/eda.ipynb` for manual Colab execution; when execution results are shared/saved, inspect outputs and synthesize final Executive Decision Report (`TODO.md` + `GOAL.md`).
+Verify `data/eda_cache/stage5_*.parquet`, all figures in `notebooks/eda/assets/`, and final Executive Summary findings (`TODO.md` + `GOAL.md`).
