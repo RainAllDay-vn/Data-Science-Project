@@ -1,12 +1,15 @@
 """
-TDD unit tests for `notebooks/eda/eda.py` — Task 1: Stage 0 (EDA foundation
-helpers) & Stage 1 (pipeline funnel + repository skew).
+TDD unit tests for `notebooks/remote/eda.py` — Stage 0 (EDA foundation
+helpers), Stage 1 (pipeline funnel + repository skew), and the import-safe
+data-loading block (Task 2).
 
-The EDA notebook is a self-contained `# %%` percent-format script whose pure
-helpers must be importable/exec-able with zero top-level side effects (no
-local I/O, no CLI execution at import time). These tests load the script as a
-module and exercise every Stage 0 + Stage 1 helper interface against synthetic
-fixtures, plus a headless Matplotlib chart smoke test.
+The EDA notebook is a self-contained `# %% [code id=...]` / `# %% [markdown
+id=...]` percent-format script (synced via notebooks/nb_sync.py) whose pure
+helpers and loaders must be importable/exec-able with zero top-level side
+effects (no local I/O, no google.colab import, no CLI execution at import
+time). These tests load the script as a module and exercise every helper and
+loader interface against synthetic fixtures, plus a headless Matplotlib chart
+smoke test.
 """
 
 import importlib.util
@@ -25,14 +28,22 @@ import matplotlib
 matplotlib.use("Agg", force=True)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-EDA_PY = REPO_ROOT / "notebooks" / "eda" / "eda.py"
+EDA_PY = REPO_ROOT / "notebooks" / "remote" / "eda.py"
 
 
 def _load_eda():
-    """Import notebooks/eda/eda.py as a module (raises FileNotFoundError in RED state)."""
-    spec = importlib.util.spec_from_file_location("eda_notebook", EDA_PY)
+    """Import notebooks/remote/eda.py as a module (raises FileNotFoundError in RED state).
+
+    The module is registered as importable name ``eda`` with ``notebooks/remote``
+    on ``sys.path`` so ``importlib.reload(eda)`` (used by TestResolveDataDirOrder)
+    can re-find the spec via the standard path-based finders.
+    """
+    eda_dir = str(EDA_PY.parent)
+    if eda_dir not in sys.path:
+        sys.path.insert(0, eda_dir)
+    spec = importlib.util.spec_from_file_location("eda", EDA_PY)
     module = importlib.util.module_from_spec(spec)
-    sys.modules["eda_notebook"] = module
+    sys.modules["eda"] = module
     spec.loader.exec_module(module)
     return module
 
@@ -593,6 +604,173 @@ class TestStage1ChartsSmoke(unittest.TestCase):
                 self.assertGreater(png.stat().st_size, 0)
         finally:
             plt.close(fig)
+
+
+# ---------------------------------------------------------------------------
+# Task 2 — import-safety, data-dir resolution, and stage loaders
+# ---------------------------------------------------------------------------
+
+
+class TestZeroSideEffectImport(unittest.TestCase):
+    def test_import_has_no_io_and_no_colab(self):
+        import subprocess, tempfile, os, sys
+        with tempfile.TemporaryDirectory() as td:
+            probe = (
+                "import importlib.util, sys, json, os;"
+                "os.chdir(%r);"
+                "spec = importlib.util.spec_from_file_location('eda_notebook', %r);"
+                "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m);"
+                "print(json.dumps({'colab': any(k.startswith('google.colab') for k in sys.modules)}))"
+                % (td, str(EDA_PY))
+            )
+            r = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn('"colab": false', r.stdout)
+            self.assertFalse((Path(td) / "eda_cache").exists())
+
+
+class TestResolveDataDirOrder(unittest.TestCase):
+    def _call(self, monkeypatch_env, chdir):
+        import os, importlib
+        for key in ("DATA_DIR", "DS_DATA_DIR"):
+            os.environ.pop(key, None)
+        os.environ.update(monkeypatch_env)
+        try:
+            os.chdir(chdir)
+            importlib.reload(eda)  # re-runs resolve_data_dir() at module level
+            return eda.DATA_DIR
+        finally:
+            for key in ("DATA_DIR", "DS_DATA_DIR"):
+                os.environ.pop(key, None)
+            os.chdir(REPO_ROOT)
+
+    def test_env_and_fallback_order(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(self._call({"DATA_DIR": "/tmp/envdir"}, td), Path("/tmp/envdir"))
+            self.assertEqual(self._call({"DS_DATA_DIR": "/tmp/dsdir"}, td), Path("/tmp/dsdir"))
+            (Path(td) / "data").mkdir()
+            self.assertEqual(self._call({}, td), Path(td) / "data")
+            self.assertEqual(self._call({}, REPO_ROOT / "tests"), REPO_ROOT / "data")  # local ./data exists
+
+
+class TestLoadStageStep1Step2(unittest.TestCase):
+    def _fixtures(self, d):
+        (d / "step1_output").mkdir(parents=True)
+        recs = [
+            {"rank": 0, "name": "pkg-a", "url": "https://pypi.org/project/pkg-a", "github": "https://github.com/alpha/beta", "stars": 10, "pulls": 1},
+            {"rank": 1, "name": "pkg-b", "url": "https://pypi.org/project/pkg-b", "github": None, "stars": None, "pulls": None},
+        ]
+        with open(d / "step1_output" / "pypi_rankings.jsonl", "w") as f:
+            f.writelines(json.dumps(r) + "\n" for r in recs)
+        (d / "step2_output").mkdir(parents=True)
+        # real file is written via json.dump(repo_names, f, indent=2) — a line-delimited
+        # reader sees 4 garbage lines; the loader must parse ONE array
+        (d / "step2_output" / "valid_top_pypi_gitrepos.jsonl").write_text(
+            json.dumps(["alpha/beta", "gamma/delta"], indent=2))
+
+    def test_step1_fields_and_unfiltered_by_repos(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            self._fixtures(Path(td))
+            df = eda.load_stage_data(Path(td), "step1", repos=["alpha/beta"])
+            self.assertEqual(list(df.columns), ["rank", "name", "url", "github", "stars", "pulls"])
+            self.assertEqual(len(df), 2)  # step1 returned UNFILTERED
+
+    def test_step2_array_not_jsonl(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            self._fixtures(Path(td))
+            df = eda.load_stage_data(Path(td), "step2")
+            self.assertEqual(len(df), 2)                      # single JSON array, not 2 lines->records crash
+            self.assertEqual(sorted(df["owner_repo"]), ["alpha/beta", "gamma/delta"])
+            sub = eda.load_stage_data(Path(td), "step2", repos="alpha/beta")  # str repos accepted
+            self.assertEqual(list(sub["owner_repo"]), ["alpha/beta"])
+
+
+class TestLoadStageStep3Step4(unittest.TestCase):
+    def _fixtures(self, d):
+        t = d / "step3_output" / "tasks"; t.mkdir(parents=True)
+        (t / "alpha-task-instances.jsonl").write_text(json.dumps(
+            {"instance_id": "i1", "problem_statement": "x" * 60, "hints_text": "", "patch": "", "test_patch": "tp"}) + "\n")
+        p4 = d / "step4_output"; p4.mkdir(parents=True)
+        (p4 / "alpha-task-instances.jsonl").write_text(json.dumps(
+            {"instance_id": "i1", "payload_json": json.dumps({"problem_statement": "y" * 60, "patch": "p"})}) + "\n")
+
+    def test_step4_test_patch_normalized(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            self._fixtures(Path(td))
+            df = eda.load_stage_data(Path(td), "step4", repos=["alpha"])
+            self.assertEqual(len(df), 1)
+            self.assertIn("test_patch", df.columns)
+            self.assertTrue(pd.isna(df["test_patch"].iloc[0]))  # None/NaN, no KeyError
+
+
+class TestScalarFirstStep6Step7(unittest.TestCase):
+    def _fixtures(self, d):
+        import pyarrow as pa, pyarrow.parquet as pq
+        out = d / "step7_output"; out.mkdir(parents=True)
+        nested = pa.array([["n1", "n2"], None, []], type=pa.large_list(pa.large_string()))
+        tbl = pa.table({"instance_id": pa.array(["a", "b", "c"]), "rank": pa.array([1, 2, 3]),
+                        "negative_codes": nested})
+        pq.write_table(tbl, out / "alpha-filtered.parquet")
+
+    def test_default_load_avoids_large_list_read(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            self._fixtures(Path(td))
+            df = eda.load_stage_data(Path(td), "step7", repos=["alpha"])
+            self.assertEqual(list(df["instance_id"]), ["a", "b", "c"])
+            self.assertNotIn("negative_codes", df.columns)
+
+    def test_opt_in_nested_read(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            self._fixtures(Path(td))
+            df = eda.load_stage_data(Path(td), "step7", repos=["alpha"], include_nested=True)
+            self.assertEqual(df["negative_codes"].iloc[0], ["n1", "n2"])
+
+    def test_nested_column_without_opt_in_raises(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            self._fixtures(Path(td))
+            with self.assertRaises(ValueError):
+                eda.load_stage_data(Path(td), "step7", repos=["alpha"], columns=["negative_codes"])
+
+
+class TestStep5Decode(unittest.TestCase):
+    def _fixtures(self, d):
+        import pyarrow as pa, pyarrow.parquet as pq
+        from src.process.helpers.step5_codec import encode_pairs_file
+        from src.process.step5_get_train_by_repo import PAIRS_SCHEMA
+        rows = [{"query": "q1", "positive_id": "a.py/f1", "positive_code": "def pos(): pass",
+                 "negative_ids": ["b.py/g1"], "negative_codes": ["def g(): pass"],
+                 "repo": "org/repo", "base_commit": "c1", "instance_id": "org__repo-1"}]
+        raw = d / "raw-pairs.parquet"
+        pq.write_table(pa.Table.from_pylist(rows, schema=PAIRS_SCHEMA), raw)
+        out = d / "step5_output"; out.mkdir(parents=True)
+        encode_pairs_file(str(raw), str(out / "alpha-pairs.parquet"))
+
+    def test_fallback_decodes_compact_fixture(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            self._fixtures(Path(td))
+            df = eda.decode_step5_compact_fallback(Path(td) / "step5_output" / "alpha-pairs.parquet")
+            self.assertEqual(df["positive_id"].iloc[0], "a.py/f1")
+            self.assertEqual(list(df["negative_ids"].iloc[0]), ["b.py/g1"])
+
+    def test_loader_uses_fallback_when_codec_unavailable(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            self._fixtures(Path(td))
+            saved = eda.step5_codec
+            eda.step5_codec = None
+            try:
+                df = eda.load_stage_data(Path(td), "step5", repos=["alpha"])
+                self.assertEqual(df["positive_id"].iloc[0], "a.py/f1")
+            finally:
+                eda.step5_codec = saved
 
 
 if __name__ == "__main__":
