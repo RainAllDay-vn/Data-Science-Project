@@ -21,7 +21,6 @@ dist/
 
 # Jupyter
 .ipynb_checkpoints/
-notebooks/remote/
 
 # Testing / coverage
 .pytest_cache/

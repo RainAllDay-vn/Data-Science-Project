@@ -28,6 +28,7 @@ from notebooks.nb_sync import (
     sync_notebook_pair,
     watch_directory,
 )
+import notebooks.nb_sync as nb_sync_mod
 
 
 def _sample_notebook() -> dict:
@@ -184,6 +185,12 @@ class TestNotebookCodec(unittest.TestCase):
 
 
 class TestLocalWatcherSync(unittest.TestCase):
+    def setUp(self) -> None:
+        # Keep non-PDF unit tests fast: never spawn real nbconvert/LaTeX here.
+        patcher = mock.patch.object(nb_sync_mod, "export_notebook_pdf", side_effect=_fake_pdf_export)
+        self.export_pdf_mock = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _write_sample(self, directory: Path, stem: str = "demo", nb: dict | None = None) -> Path:
         path = directory / f"{stem}.ipynb"
         path.write_text(json.dumps(nb or _sample_notebook(), indent=2), encoding="utf-8")
@@ -307,6 +314,12 @@ class TestLocalWatcherSync(unittest.TestCase):
 
 
 class TestRcloneCli(unittest.TestCase):
+    def setUp(self) -> None:
+        # Keep non-PDF unit tests fast: never spawn real nbconvert/LaTeX here.
+        patcher = mock.patch.object(nb_sync_mod, "export_notebook_pdf", side_effect=_fake_pdf_export)
+        self.export_pdf_mock = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _fake_runner_factory(self, remote_files: dict[str, dict]):
         calls: list[list[str]] = []
 
@@ -496,6 +509,12 @@ class TestRcloneCli(unittest.TestCase):
 
 
 class TestSyncBootstrap(unittest.TestCase):
+    def setUp(self) -> None:
+        # Keep non-PDF unit tests fast: never spawn real nbconvert/LaTeX here.
+        patcher = mock.patch.object(nb_sync_mod, "export_notebook_pdf", side_effect=_fake_pdf_export)
+        self.export_pdf_mock = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_sync_bootstraps_percent_py_and_rejects_plain_py_script(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -515,6 +534,408 @@ class TestSyncBootstrap(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 sync_named_notebook(str(plain_py), remote_dir)
             self.assertEqual(plain_py.read_text(encoding="utf-8"), "print('plain script')\n")
+
+
+# ---------------------------------------------------------------------------
+# PDF export (nbconvert -> <stem>.pdf) — TDD tests written before implementation
+# ---------------------------------------------------------------------------
+
+
+def _fake_pdf_export(ipynb_path, output_pdf_path=None, runner=None) -> Path:
+    """Stand-in for export_notebook_pdf that keeps non-PDF unit tests fast."""
+    dest = Path(output_pdf_path) if output_pdf_path is not None else Path(ipynb_path).with_suffix(".pdf")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(b"%PDF-1.4 fake-export\n")
+    return dest
+
+
+def _fake_nbconvert_runner(fail_pdf: bool = False, empty_pdf: bool = False):
+    """Fake run_fn emulating ``python -m nbconvert --to pdf|html`` and google-chrome."""
+
+    def runner(cmd, check=True, capture_output=False, text=False):
+        if cmd[1:3] == ["-m", "nbconvert"]:
+            to = cmd[cmd.index("--to") + 1]
+            outdir = Path(cmd[cmd.index("--output-dir") + 1])
+            outname = cmd[cmd.index("--output") + 1]
+            if to == "pdf":
+                if fail_pdf:
+                    raise subprocess.CalledProcessError(1, cmd, output="", stderr="! LaTeX Error: boom")
+                (outdir / f"{outname}.pdf").write_bytes(b"" if empty_pdf else b"%PDF-1.4 fake-latex\n")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            if to == "html":
+                (outdir / f"{outname}.html").write_text("<html>fake</html>", encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            raise AssertionError(f"unexpected nbconvert --to {to}: {cmd}")
+        if cmd[0].endswith("google-chrome"):
+            target = [a for a in cmd if a.startswith("--print-to-pdf=")][0].split("=", 1)[1]
+            Path(target).write_bytes(b"%PDF-1.4 fake-chrome\n")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        raise AssertionError(f"unexpected command: {cmd}")
+
+    return runner
+
+
+def _recording(base_runner):
+    calls: list[list[str]] = []
+
+    def runner(cmd, **kwargs):
+        calls.append(list(cmd))
+        return base_runner(cmd, **kwargs)
+
+    return runner, calls
+
+
+class TestExportNotebookPdf(unittest.TestCase):
+    """export_notebook_pdf: LaTeX primary path, Chrome fallback, atomic output, cleanup."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.ipynb = self.root / "demo.ipynb"
+        self.ipynb.write_text(json.dumps(_sample_notebook(), indent=2), encoding="utf-8")
+        for attr, value in (
+            ("_find_nbconvert_python", Path("/usr/bin/fake-python")),
+            ("_find_chrome", None),
+        ):
+            patcher = mock.patch.object(nb_sync_mod, attr, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_primary_latex_path_builds_expected_command_and_places_pdf(self) -> None:
+        runner, calls = _recording(_fake_nbconvert_runner())
+
+        dest = nb_sync_mod.export_notebook_pdf(self.ipynb, runner=runner)
+
+        self.assertEqual(dest, self.ipynb.with_suffix(".pdf"))
+        self.assertTrue(dest.exists())
+        self.assertTrue(dest.read_bytes().startswith(b"%PDF-"))
+        self.assertEqual(len(calls), 1)
+        pdf_cmd = calls[0]
+        self.assertEqual(
+            pdf_cmd,
+            [
+                "/usr/bin/fake-python",
+                "-m",
+                "nbconvert",
+                "--to",
+                "pdf",
+                str(self.ipynb),
+                "--output-dir",
+                pdf_cmd[pdf_cmd.index("--output-dir") + 1],
+                "--output",
+                "demo",
+            ],
+        )
+        tmpdir = Path(pdf_cmd[pdf_cmd.index("--output-dir") + 1])
+        self.assertFalse(tmpdir.exists())  # .tex/.aux artifacts lived in a removed temp dir
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["demo.ipynb", "demo.pdf"])
+
+    def test_chrome_fallback_when_latex_pdf_fails(self) -> None:
+        runner, calls = _recording(_fake_nbconvert_runner(fail_pdf=True))
+        dest_path = self.root / "out" / "manual.pdf"
+        with mock.patch.object(nb_sync_mod, "_find_chrome", return_value="/usr/bin/google-chrome"):
+            dest = nb_sync_mod.export_notebook_pdf(self.ipynb, output_pdf_path=dest_path, runner=runner)
+
+        self.assertEqual(dest, dest_path)
+        self.assertTrue(dest.read_bytes().startswith(b"%PDF-1.4 fake-chrome"))
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[0][calls[0].index("--to") + 1], "pdf")
+        self.assertEqual(calls[1][calls[1].index("--to") + 1], "html")
+        chrome_cmd = calls[2]
+        self.assertEqual(chrome_cmd[0], "/usr/bin/google-chrome")
+        for flag in ("--headless", "--disable-gpu", "--no-sandbox", "--no-pdf-header-footer"):
+            self.assertIn(flag, chrome_cmd)
+        self.assertTrue(chrome_cmd[-1].startswith("file://"))
+        self.assertIn("demo.html", chrome_cmd[-1])
+        print_target = [a for a in chrome_cmd if a.startswith("--print-to-pdf=")][0].split("=", 1)[1]
+        self.assertFalse(Path(print_target).exists())  # chrome wrote inside the removed tmpdir
+        self.assertEqual(sorted(p.name for p in dest_path.parent.iterdir()), ["manual.pdf"])
+
+    def test_raises_runtime_error_with_install_hint_when_latex_fails_and_no_chrome(self) -> None:
+        runner = _fake_nbconvert_runner(fail_pdf=True)
+
+        with self.assertRaises(RuntimeError) as ctx:
+            nb_sync_mod.export_notebook_pdf(self.ipynb, runner=runner)
+
+        self.assertIn("nbconvert", str(ctx.exception))
+        self.assertFalse((self.root / "demo.pdf").exists())
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["demo.ipynb"])
+
+    def test_rejects_empty_pdf_output(self) -> None:
+        runner = _fake_nbconvert_runner(empty_pdf=True)
+
+        with self.assertRaises(RuntimeError):
+            nb_sync_mod.export_notebook_pdf(self.ipynb, runner=runner)
+
+        self.assertFalse((self.root / "demo.pdf").exists())
+
+    def test_missing_notebook_raises_file_not_found(self) -> None:
+        with self.assertRaises(FileNotFoundError):
+            nb_sync_mod.export_notebook_pdf(self.root / "nope.ipynb", runner=_fake_nbconvert_runner())
+
+    def test_raises_runtime_error_when_no_nbconvert_interpreter_available(self) -> None:
+        with mock.patch.object(
+            nb_sync_mod,
+            "_find_nbconvert_python",
+            side_effect=RuntimeError("nbconvert is required for PDF export; install hint"),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                nb_sync_mod.export_notebook_pdf(self.ipynb, runner=_fake_nbconvert_runner())
+        self.assertIn("install hint", str(ctx.exception))
+
+
+class TestSyncPdfIntegration(unittest.TestCase):
+    """sync/bootstrap/CLI PDF behavior via the real export path with a fake nbconvert runner."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        patcher = mock.patch.object(
+            nb_sync_mod, "_find_nbconvert_python", return_value=Path("/usr/bin/fake-python")
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        chrome_patcher = mock.patch.object(nb_sync_mod, "_find_chrome", return_value=None)
+        chrome_patcher.start()
+        self.addCleanup(chrome_patcher.stop)
+
+    def _write_sample(self, stem: str = "demo") -> Path:
+        ipynb_path = self.root / f"{stem}.ipynb"
+        ipynb_path.write_text(json.dumps(_sample_notebook(), indent=2), encoding="utf-8")
+        return ipynb_path
+
+    def test_ipynb_to_py_sync_creates_pdf(self) -> None:
+        ipynb_path = self._write_sample()
+        state_path = self.root / ".nb_sync_state.json"
+
+        result = nb_sync_mod.sync_notebook_pair(ipynb_path, state_path, pdf_runner=_fake_nbconvert_runner())
+
+        self.assertEqual(result, "ipynb_to_py")
+        pdf_path = self.root / "demo.pdf"
+        self.assertTrue(pdf_path.exists())
+        self.assertTrue(pdf_path.read_bytes().startswith(b"%PDF-"))
+
+    def test_py_to_ipynb_sync_regenerates_pdf(self) -> None:
+        ipynb_path = self._write_sample()
+        state_path = self.root / ".nb_sync_state.json"
+        self.assertEqual(
+            nb_sync_mod.sync_notebook_pair(ipynb_path, state_path, export_pdf=False), "ipynb_to_py"
+        )
+        self.assertFalse((self.root / "demo.pdf").exists())
+
+        py_path = self.root / "demo.py"
+        py_path.write_text(
+            py_path.read_text(encoding="utf-8").replace("y = x + 1", "y = x + 42"),
+            encoding="utf-8",
+        )
+
+        result = nb_sync_mod.sync_notebook_pair(ipynb_path, state_path, pdf_runner=_fake_nbconvert_runner())
+
+        self.assertEqual(result, "py_to_ipynb")
+        pdf_path = self.root / "demo.pdf"
+        self.assertTrue(pdf_path.exists())
+        self.assertTrue(pdf_path.read_bytes().startswith(b"%PDF-"))
+
+    def test_unchanged_sync_exports_missing_pdf(self) -> None:
+        ipynb_path = self._write_sample()
+        state_path = self.root / ".nb_sync_state.json"
+        self.assertEqual(
+            nb_sync_mod.sync_notebook_pair(ipynb_path, state_path, export_pdf=False), "ipynb_to_py"
+        )
+
+        result = nb_sync_mod.sync_notebook_pair(ipynb_path, state_path, pdf_runner=_fake_nbconvert_runner())
+
+        self.assertEqual(result, "unchanged")
+        self.assertTrue((self.root / "demo.pdf").exists())
+
+    def test_unchanged_sync_skips_pdf_export_when_pdf_exists(self) -> None:
+        ipynb_path = self._write_sample()
+        state_path = self.root / ".nb_sync_state.json"
+        self.assertEqual(
+            nb_sync_mod.sync_notebook_pair(ipynb_path, state_path, pdf_runner=_fake_nbconvert_runner()),
+            "ipynb_to_py",
+        )
+        runner, calls = _recording(_fake_nbconvert_runner())
+
+        result = nb_sync_mod.sync_notebook_pair(ipynb_path, state_path, pdf_runner=runner)
+
+        self.assertEqual(result, "unchanged")
+        self.assertEqual(calls, [])
+
+    def test_bootstrap_percent_py_creates_pdf(self) -> None:
+        percent_py = self.root / "exp.py"
+        percent_py.write_text("# %% [code id=c1]\nprint('hello pdf')\n", encoding="utf-8")
+        ws = self.root / "ws"
+        ws.mkdir()
+
+        result = nb_sync_mod.sync_named_notebook(str(percent_py), ws, pdf_runner=_fake_nbconvert_runner())
+
+        self.assertEqual(result, "py_to_ipynb")
+        pdf_path = self.root / "exp.pdf"
+        self.assertTrue(pdf_path.exists())
+        self.assertTrue(pdf_path.read_bytes().startswith(b"%PDF-"))
+
+    def test_main_sync_no_pdf_flag_skips_export(self) -> None:
+        self._write_sample()
+
+        with mock.patch.object(nb_sync_mod, "export_notebook_pdf", side_effect=_fake_pdf_export) as fake:
+            rc = nb_sync_mod.main(["sync", "demo", "--dir", str(self.root), "--no-pdf"])
+
+        self.assertEqual(rc, 0)
+        fake.assert_not_called()
+        self.assertFalse((self.root / "demo.pdf").exists())
+
+    def test_main_pdf_subcommand_exports_synced_notebook(self) -> None:
+        ipynb_path = self._write_sample()
+        state_path = self.root / ".nb_sync_state.json"
+        self.assertEqual(
+            nb_sync_mod.sync_notebook_pair(ipynb_path, state_path, export_pdf=False), "ipynb_to_py"
+        )
+
+        with mock.patch.object(nb_sync_mod, "export_notebook_pdf", side_effect=_fake_pdf_export) as fake:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = nb_sync_mod.main(["pdf", "demo", "--dir", str(self.root)])
+
+        self.assertEqual(rc, 0)
+        fake.assert_called_once()
+        args, _ = fake.call_args
+        self.assertEqual(Path(args[0]), ipynb_path)
+        self.assertIn("demo.pdf", buf.getvalue())
+        self.assertTrue((self.root / "demo.pdf").exists())
+        self.assertTrue((self.root / "demo.pdf").read_bytes().startswith(b"%PDF-"))
+
+
+class TestBareStemRepoResolution(unittest.TestCase):
+    """Bare stems resolve inside the repo notebooks tree; explicit --dir stays isolated."""
+
+    def test_bare_stem_falls_back_to_repo_notebook_dir(self) -> None:
+        expected = Path(nb_sync_mod.__file__).resolve().parent / "eda" / "eda.ipynb"
+        self.assertTrue(expected.exists(), "notebooks/eda/eda.ipynb should exist after the rename")
+
+        self.assertEqual(
+            nb_sync_mod._resolve_local_notebook("eda", nb_sync_mod.DEFAULT_LOCAL_REMOTE_DIR),
+            expected,
+        )
+
+    def test_bare_stem_py_companion_fallback_uses_module_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            modules_dir = Path(tmp)
+            (modules_dir / "solo").mkdir()
+            (modules_dir / "solo" / "solo.py").write_text(
+                "# %% [code id=c1]\nprint('x')\n", encoding="utf-8"
+            )
+
+            with mock.patch.object(nb_sync_mod, "_MODULE_DIR", modules_dir):
+                self.assertEqual(
+                    nb_sync_mod._resolve_local_notebook("solo", nb_sync_mod.DEFAULT_LOCAL_REMOTE_DIR),
+                    modules_dir / "solo" / "solo.ipynb",
+                )
+
+    def test_explicit_remote_dir_stays_isolated_from_repo_notebooks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            remote_dir = Path(tmp)
+            (remote_dir / "demo.ipynb").write_text(json.dumps(_sample_notebook()), encoding="utf-8")
+
+            self.assertEqual(
+                nb_sync_mod._resolve_local_notebook("demo", remote_dir), remote_dir / "demo.ipynb"
+            )
+            # Unknown bare stem in an explicit dir must NOT leak into the repo notebooks tree.
+            self.assertEqual(
+                nb_sync_mod._resolve_local_notebook("eda", remote_dir), remote_dir / "eda.ipynb"
+            )
+
+    def test_pull_and_watch_default_workspace_use_topic_dir_without_creating_remote(self) -> None:
+        sample_nb = _sample_notebook()
+        lsjson_rows = json.dumps(
+            [{"Name": "topic.ipynb", "Size": 100, "ModTime": "2026-12-01T00:00:00Z", "MimeType": ""}]
+        )
+
+        def fake_rclone(cmd, check=True, capture_output=False, text=False):
+            if cmd[1] == "lsjson":
+                if "Colab" in cmd[2]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout=lsjson_rows, stderr="")
+            if cmd[1] == "copyto":
+                Path(cmd[3]).write_text(json.dumps(sample_nb), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            raise AssertionError(cmd)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            modules_dir = Path(tmp)
+            default_remote = modules_dir / "remote"
+            with (
+                mock.patch.object(nb_sync_mod, "_MODULE_DIR", modules_dir),
+                mock.patch.object(nb_sync_mod, "DEFAULT_LOCAL_REMOTE_DIR", default_remote),
+                mock.patch.object(nb_sync_mod, "export_notebook_pdf") as mock_pdf,
+            ):
+                def _fake_pdf(ipynb_path: Path, output_pdf_path: Path | None = None, **_kw):
+                    target = output_pdf_path or ipynb_path.with_suffix(".pdf")
+                    target.write_bytes(b"%PDF-1.7\n")
+                    return target
+
+                mock_pdf.side_effect = _fake_pdf
+                pulled = nb_sync_mod.pull_notebook("topic", default_remote, runner=fake_rclone)
+                self.assertEqual(pulled, modules_dir / "topic" / "topic.ipynb")
+                self.assertFalse(default_remote.exists())
+                counts = nb_sync_mod.watch_directory(default_remote, once=True)
+                self.assertFalse(default_remote.exists())
+                self.assertEqual(counts["unchanged"], 1)
+
+    def test_watch_continues_after_pdf_runtime_error_unless_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ipynb_path = root / "demo.ipynb"
+            ipynb_path.write_text(json.dumps(_sample_notebook()), encoding="utf-8")
+            with mock.patch.object(
+                nb_sync_mod, "export_notebook_pdf", side_effect=RuntimeError("latex missing")
+            ):
+                with self.assertRaises(RuntimeError):
+                    nb_sync_mod.watch_directory(root, once=True)
+                err_buf = io.StringIO()
+                with redirect_stderr(err_buf):
+                    counts = nb_sync_mod.watch_directory(root, interval=0.0, once=False, max_iterations=1)
+                self.assertEqual(counts["unchanged"], 0)
+                self.assertIn("latex missing", err_buf.getvalue())
+
+
+class TestRealPdfExportSmoke(unittest.TestCase):
+    """Real nbconvert round-trip (slow: invokes LaTeX); skipped if nbconvert is missing."""
+
+    def test_real_nbconvert_export_writes_pdf_header_bytes(self) -> None:
+        try:
+            nb_sync_mod._find_nbconvert_python()
+        except RuntimeError as exc:
+            self.skipTest(f"nbconvert unavailable: {exc}")
+
+        nb = {
+            "nbformat": 4,
+            "nbformat_minor": 5,
+            "metadata": {"kernelspec": {"name": "python3", "display_name": "Python 3"}},
+            "cells": [
+                {
+                    "id": "c1",
+                    "cell_type": "code",
+                    "metadata": {},
+                    "execution_count": 1,
+                    "outputs": [],
+                    "source": ["print('hello pdf')"],
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ipynb_path = root / "tiny.ipynb"
+            ipynb_path.write_text(json.dumps(nb, indent=2), encoding="utf-8")
+
+            pdf_path = nb_sync_mod.export_notebook_pdf(ipynb_path)
+
+            self.assertEqual(pdf_path, ipynb_path.with_suffix(".pdf"))
+            data = pdf_path.read_bytes()
+            self.assertGreater(len(data), 1000)
+            self.assertTrue(data.startswith(b"%PDF-"))
 
 
 if __name__ == "__main__":

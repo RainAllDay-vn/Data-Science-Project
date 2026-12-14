@@ -1,5 +1,5 @@
 """
-TDD unit tests for `notebooks/remote/eda.py` — Stage 0 (EDA foundation
+TDD unit tests for `notebooks/eda/eda.py` — Stage 0 (EDA foundation
 helpers), Stage 1 (pipeline funnel + repository skew), and the import-safe
 data-loading block (Task 2).
 
@@ -28,13 +28,13 @@ import matplotlib
 matplotlib.use("Agg", force=True)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-EDA_PY = REPO_ROOT / "notebooks" / "remote" / "eda.py"
+EDA_PY = REPO_ROOT / "notebooks" / "eda" / "eda.py"
 
 
 def _load_eda():
-    """Import notebooks/remote/eda.py as a module (raises FileNotFoundError in RED state).
+    """Import notebooks/eda/eda.py as a module (raises FileNotFoundError in RED state).
 
-    The module is registered as importable name ``eda`` with ``notebooks/remote``
+    The module is registered as importable name ``eda`` with ``notebooks/eda``
     on ``sys.path`` so ``importlib.reload(eda)`` (used by TestResolveDataDirOrder)
     can re-find the spec via the standard path-based finders.
     """
@@ -329,6 +329,12 @@ class TestSummarizeDistribution(unittest.TestCase):
         self.assertAlmostEqual(stats["trimmed_mean_5pct"], 10.5, places=9)  # mean of 2..19
         self.assertLess(stats["trimmed_mean_5pct"], stats["mean"])  # outlier sensitivity
 
+    def test_trimmed_mean_5pct_unsorted_input(self):
+        # Unsorted input must trim value-order extremes, not array-position ends.
+        values = [10000] + list(reversed(range(2, 20))) + [1]
+        stats = eda.summarize_distribution(values)
+        self.assertAlmostEqual(stats["trimmed_mean_5pct"], 10.5, places=9)
+
     def test_expected_keys_present(self):
         stats = eda.summarize_distribution([1.0, 2.0, 3.0])
         for key in [
@@ -402,6 +408,22 @@ class TestTableQualityAndBanner(unittest.TestCase):
         quality = eda.summarize_table_quality(df, max_cols=10)
         self.assertEqual(len(quality), 10)
 
+    def test_summarize_table_quality_handles_unhashable_list_and_array_columns(self):
+        df = pd.DataFrame(
+            {
+                "lists": [[1, 2], [3], [1, 2], None],
+                "arrays": [np.array([1, 2]), np.array([1, 2]), np.array([4]), None],
+            }
+        )
+        quality = eda.summarize_table_quality(df)
+        row_lists = quality.loc[quality["column"] == "lists"].iloc[0]
+        self.assertEqual(row_lists["non_null_count"], 3)
+        self.assertAlmostEqual(row_lists["non_null_pct"], 75.0, places=6)
+        self.assertEqual(row_lists["unique_count"], 2)
+        row_arrays = quality.loc[quality["column"] == "arrays"].iloc[0]
+        self.assertEqual(row_arrays["non_null_count"], 3)
+        self.assertEqual(row_arrays["unique_count"], 2)
+
     def test_format_scope_banner_full_corpus(self):
         banner = eda.format_scope_banner(
             "Stage 1 — Funnel", "repository", "N = 7,661 repos (manifest union)", exact_full_corpus=True
@@ -458,6 +480,10 @@ class TestThemeTitleAndNumberFormat(unittest.TestCase):
             -1500: "-1.5K",
             None: "0",
             float("nan"): "0",
+            999.96: "1K",
+            999_999: "1M",
+            -0.4: "0",
+            float("inf"): "inf",
         }
         for value, expected in cases.items():
             self.assertEqual(eda.format_compact_number(value), expected, msg=f"value={value}")
