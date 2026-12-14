@@ -37,6 +37,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 STAGES: tuple[str, ...] = (
@@ -121,8 +122,21 @@ def _stage_source_specs(
     raise ValueError(f"unknown stage: {stage!r}")
 
 
-def _rclone_flags(transfers: int, retries: int) -> list[str]:
-    return ["--no-update-modtime", "--transfers", str(transfers), "--retries", str(retries)]
+def _rclone_flags(
+    transfers: int,
+    retries: int,
+    checkers: int | None = None,
+    fast_list: bool = False,
+    size_only: bool = False,
+) -> list[str]:
+    flags = ["--no-update-modtime", "--transfers", str(transfers), "--retries", str(retries)]
+    if checkers is not None:
+        flags += ["--checkers", str(checkers)]
+    if fast_list:
+        flags.append("--fast-list")
+    if size_only:
+        flags.append("--size-only")
+    return flags
 
 
 def build_stage_commands(
@@ -133,6 +147,9 @@ def build_stage_commands(
     transfers: int = 4,
     retries: int = 3,
     repo_files: Mapping[str, Sequence[str]] | None = None,
+    checkers: int | None = None,
+    fast_list: bool = False,
+    size_only: bool = False,
 ) -> list[list[str]]:
     wanted: set[str] | None = None
     if repos:
@@ -154,12 +171,13 @@ def build_stage_commands(
                 source = f"gdrive:{EDA_CACHE_DRIVE_PREFIX}/manifests/{name}"
                 commands.append(
                     ["rclone", "copyto", source, str(data_dir / "eda_cache" / "manifests" / name)]
-                    + _rclone_flags(transfers, retries)
+                    + _rclone_flags(transfers, retries, checkers, False, size_only)
                 )
             for name in MANIFEST_NAMES[:3]:
                 source = f"gdrive:{EDA_CACHE_DRIVE_PREFIX}/manifests/{name}"
                 commands.append(
-                    ["rclone", "copyto", source, str(data_dir / name)] + _rclone_flags(transfers, retries)
+                    ["rclone", "copyto", source, str(data_dir / name)]
+                    + _rclone_flags(transfers, retries, checkers, False, size_only)
                 )
             continue
         for source, local_sub, folder_id in specs:
@@ -179,9 +197,37 @@ def build_stage_commands(
                     include_values.setdefault(value, None)
                 for value in include_values:
                     argv += ["--include", value]
-            argv += _rclone_flags(transfers, retries)
+            argv += _rclone_flags(transfers, retries, checkers, fast_list, size_only)
             commands.append(argv)
     return commands
+
+
+def _is_manifest_copyto(command: Sequence[str]) -> bool:
+    source_prefix = f"gdrive:{EDA_CACHE_DRIVE_PREFIX}/manifests/"
+    return len(command) > 2 and command[1] == "copyto" and command[2].startswith(source_prefix)
+
+
+def _run_stage_commands(commands: Sequence[Sequence[str]], jobs: int) -> bool:
+    jobs = max(1, jobs)
+    if jobs == 1 or len(commands) <= 1:
+        for command in commands:
+            try:
+                subprocess.run(command, check=True)
+            except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+                print(f"rclone failed: {' '.join(command)}\n  {exc}")
+                return False
+        return True
+    failures: list[list[str]] = []
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {pool.submit(subprocess.run, command, check=True): command for command in commands}
+        for future in as_completed(futures):
+            command = futures[future]
+            try:
+                future.result()
+            except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+                print(f"rclone failed: {' '.join(command)}\n  {exc}")
+                failures.append(list(command))
+    return not failures
 
 
 def _verify_manifest_stage(
@@ -335,6 +381,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repos", default=None, help="comma list of repo stems to filter step3-7")
     parser.add_argument("--transfers", type=int, default=4)
     parser.add_argument("--retries", type=int, default=3)
+    parser.add_argument(
+        "--jobs", type=int, default=1, help="number of rclone commands to run in parallel (default 1)"
+    )
+    parser.add_argument(
+        "--checkers", type=int, default=None, help="rclone --checkers value (default: rclone's own)"
+    )
+    parser.add_argument(
+        "--fast-list", action="store_true", help="pass --fast-list to rclone copy commands"
+    )
+    parser.add_argument(
+        "--size-only",
+        action="store_true",
+        help="pass --size-only so same-size files skip re-download (resume-safe)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="print planned rclone commands only")
     parser.add_argument(
         "--verify-only", action="store_true", help="verify existing downloads without copying"
@@ -376,7 +436,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.dry_run:
         for command in build_stage_commands(
-            stages, data_dir, args.drive_root, repos, args.transfers, args.retries, None
+            stages, data_dir, args.drive_root, repos, args.transfers, args.retries, None,
+            args.checkers, args.fast_list, args.size_only,
         ):
             print(" ".join(command))
         if repos:
@@ -405,14 +466,20 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"note: no {stage} shards match requested repos; skipping {stage}")
 
     commands = build_stage_commands(
-        stages, data_dir, args.drive_root, repos, args.transfers, args.retries, repo_files or None
+        stages, data_dir, args.drive_root, repos, args.transfers, args.retries, repo_files or None,
+        args.checkers, args.fast_list, args.size_only,
     )
-    for command in commands:
-        try:
-            subprocess.run(command, check=True)
-        except (subprocess.CalledProcessError, FileNotFoundError) as exc:
-            print(f"rclone failed: {' '.join(command)}\n  {exc}")
+    if args.jobs > 1:
+        stage_commands = [command for command in commands if not _is_manifest_copyto(command)]
+        manifests_commands = [command for command in commands if _is_manifest_copyto(command)]
+        # manifest copytos write under data/eda_cache/manifests/, which the eda_cache
+        # stage copy also populates: run them strictly after all stage copies
+        if not _run_stage_commands(stage_commands, args.jobs):
             return 1
+        if not _run_stage_commands(manifests_commands, args.jobs):
+            return 1
+    elif not _run_stage_commands(commands, args.jobs):
+        return 1
 
     def real_lister(source: str) -> list[tuple[str, int]]:
         resolved = source
@@ -434,7 +501,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if "manifests" not in stages:
         for command in build_stage_commands(
-            ["manifests"], data_dir, args.drive_root, None, args.transfers, args.retries, None
+            ["manifests"], data_dir, args.drive_root, None, args.transfers, args.retries, None,
+            args.checkers, args.fast_list, args.size_only,
         ):
             try:
                 subprocess.run(command, check=True)

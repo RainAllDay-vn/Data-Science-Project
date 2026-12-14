@@ -1,8 +1,12 @@
 import json
 import subprocess  # noqa: F401  (used via monkeypatch assertions)
+import threading
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import scripts.pull_gdrive_data as pull_mod
 from scripts.pull_gdrive_data import (
     STAGES, STEP7_ROOT_FOLDER_ID, build_stage_commands, main, verify_downloads,
 )
@@ -140,6 +144,146 @@ class TestVerifyOnly(unittest.TestCase):
             self.assertEqual(verify_downloads(root, ["step7"], list_remote=fake), [])
             fake_bad = lambda source: [("alpha-filtered.parquet", 5)]      # mismatch
             self.assertNotEqual(verify_downloads(root, ["step7"], list_remote=fake_bad), [])
+
+
+class TestThroughputFlags(unittest.TestCase):
+    def test_checkers_fast_list_size_only_applied_to_copy(self):
+        cmds = build_stage_commands(["step1"], Path("data"), checkers=16, fast_list=True, size_only=True)
+        self.assertEqual(len(cmds), 1)
+        c = _cmd_str(cmds[0])
+        self.assertIn("--checkers 16", c)
+        self.assertIn("--fast-list", c)
+        self.assertIn("--size-only", c)
+        self.assertIn("--no-update-modtime", c)
+
+    def test_new_flags_absent_by_default(self):
+        for stage in ("step1", "step7"):
+            c = _cmd_str(build_stage_commands([stage], Path("data"))[0])
+            self.assertNotIn("--checkers", c)
+            self.assertNotIn("--fast-list", c)
+            self.assertNotIn("--size-only", c)
+
+    def test_fast_list_not_added_to_copyto(self):
+        cmds = build_stage_commands(["manifests"], Path("data"), checkers=8, fast_list=True, size_only=True)
+        self.assertTrue(cmds)
+        for cmd in cmds:
+            self.assertEqual(cmd[1], "copyto")
+            s = _cmd_str(cmd)
+            self.assertIn("--checkers 8", s)
+            self.assertIn("--size-only", s)
+            self.assertNotIn("--fast-list", s)
+
+    def test_cli_passes_throughput_flags_to_dry_run(self):
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = main(["--stages", "step1,manifests", "--dry-run",
+                       "--checkers", "16", "--fast-list", "--size-only"])
+        self.assertEqual(rc, 0)
+        out = buf.getvalue()
+        self.assertIn("--checkers 16", out)
+        self.assertIn("--size-only", out)
+        copy_lines = [ln for ln in out.splitlines() if " copy " in ln]
+        self.assertTrue(copy_lines)
+        self.assertTrue(all("--fast-list" in ln for ln in copy_lines))
+        copyto_lines = [ln for ln in out.splitlines() if " copyto " in ln]
+        self.assertTrue(copyto_lines)
+        self.assertTrue(all("--fast-list" not in ln for ln in copyto_lines))
+
+    def test_dry_run_accepts_full_throughput_command(self):
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = main(["--dry-run", "--jobs", "4", "--transfers", "8",
+                       "--checkers", "16", "--fast-list", "--size-only"])
+        self.assertEqual(rc, 0)
+        out = buf.getvalue()
+        self.assertIn("step7_output", out)
+        self.assertIn("--checkers 16", out)
+        self.assertIn("--fast-list", out)
+        self.assertIn("--size-only", out)
+
+
+class TestParallelJobs(unittest.TestCase):
+    def _run_with_fake_rclone(self, argv, command_delay=0.3):
+        lock = threading.Lock()
+        state = {"active": 0, "peak": 0, "commands": []}
+
+        def fake_run(command, check=True, **_kwargs):
+            with lock:
+                state["active"] += 1
+                state["peak"] = max(state["peak"], state["active"])
+                state["commands"].append(list(command))
+            time.sleep(command_delay)
+            with lock:
+                state["active"] -= 1
+            return subprocess.CompletedProcess(command, 0)
+
+        with mock.patch.object(pull_mod.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(pull_mod, "_rclone_lsjson", return_value=[]):
+            rc = main(argv)
+        return rc, state["peak"], state["commands"]
+
+    def test_default_jobs_run_sequentially(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            rc, peak, executed = self._run_with_fake_rclone(["--stages", "step1,step2", "--data-dir", td])
+            self.assertEqual(rc, 0)
+            self.assertEqual(peak, 1)
+            copies = [c for c in executed if c[1] == "copy"]
+            self.assertEqual(len(copies), 2)
+
+    def test_jobs_four_runs_stage_copies_concurrently(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            rc, peak, executed = self._run_with_fake_rclone(
+                ["--stages", "step1,step2,step4", "--data-dir", td, "--jobs", "4"])
+            self.assertEqual(rc, 0)
+            copies = [c for c in executed if c[1] == "copy"]
+            self.assertEqual(len(copies), 3)
+            self.assertGreaterEqual(peak, 2)
+
+    def test_jobs_two_serializes_manifest_copytos_after_eda_cache_copy(self):
+        import tempfile
+        lock = threading.Lock()
+        intervals: dict[str, tuple[float, float]] = {}
+
+        def fake_run(command, check=True, **_kwargs):
+            token = " ".join(command)
+            with lock:
+                start = time.monotonic()
+            time.sleep(0.25)
+            with lock:
+                intervals[token] = (start, time.monotonic())
+            return subprocess.CompletedProcess(command, 0)
+
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(pull_mod.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(pull_mod, "_rclone_lsjson", return_value=[]):
+                rc = main(["--stages", "eda_cache,manifests", "--data-dir", td, "--jobs", "2"])
+        self.assertEqual(rc, 0)
+        eda = [iv for tok, iv in intervals.items()
+               if " copy gdrive:Data Science/colab_outputs/eda_cache/" in tok]
+        copytos = [iv for tok, iv in intervals.items() if " copyto " in tok]
+        self.assertEqual(len(eda), 1)
+        self.assertEqual(len(copytos), 7)
+        eda_end = eda[0][1]
+        for start, _end in copytos:
+            self.assertGreaterEqual(start, eda_end)
+
+    def test_jobs_two_returns_nonzero_when_a_stage_copy_fails(self):
+        import tempfile
+
+        def fake_run(command, check=True, **_kwargs):
+            if "step2_output" in " ".join(command):
+                raise subprocess.CalledProcessError(1, command)
+            return subprocess.CompletedProcess(command, 0)
+
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(pull_mod.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(pull_mod, "_rclone_lsjson", return_value=[]):
+                rc = main(["--stages", "step1,step2", "--data-dir", td, "--jobs", "2"])
+        self.assertNotEqual(rc, 0)
 
 
 if __name__ == "__main__":
