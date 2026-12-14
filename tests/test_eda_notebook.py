@@ -706,6 +706,47 @@ class TestLoadStageStep3Step4(unittest.TestCase):
             self.assertIn("test_patch", df.columns)
             self.assertTrue(pd.isna(df["test_patch"].iloc[0]))  # None/NaN, no KeyError
 
+    def test_step4_nested_tasks_parquet_layout(self):
+        import pyarrow as pa, pyarrow.parquet as pq
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            owner, repo = "octocat", "widgets"
+            stem = f"{owner}__{repo}"
+            part_dir = d / "step4_output" / "tasks" / owner / repo
+            part_dir.mkdir(parents=True)
+            rows = [
+                {"instance_id": f"{stem}-1", "pull_number": 1,
+                 "payload_json": json.dumps({"problem_statement": "z" * 60, "patch": "p1"})},
+                {"instance_id": f"{stem}-2", "pull_number": 2,
+                 "payload_json": json.dumps({"problem_statement": "w" * 60, "patch": "p2", "test_patch": "tp2"})},
+            ]
+            pq.write_table(pa.Table.from_pylist(rows), part_dir / "part-000000.parquet")
+            df = eda.load_stage_data(d, "step4", repos=[stem])
+            self.assertEqual(len(df), 2)
+            self.assertEqual(set(df["repo_stem"]), {stem})
+            self.assertIn("test_patch", df.columns)
+            self.assertIn("problem_statement", df.columns)
+            self.assertEqual(list(df["patch"]), ["p1", "p2"])
+            self.assertTrue(pd.isna(df["test_patch"].iloc[0]))
+            self.assertEqual(df["test_patch"].iloc[1], "tp2")
+            other = eda.load_stage_data(d, "step4", repos=["other__repo"])
+            self.assertTrue(other.empty)
+
+    def test_step4_flat_parquet_shard(self):
+        import pyarrow as pa, pyarrow.parquet as pq
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            shard = d / "step4_output" / "octocat__widgets-task-instances.parquet"
+            shard.parent.mkdir(parents=True)
+            rows = [{"repo": "octocat/widgets", "instance_id": "r-1", "pull_number": 7,
+                     "patch": "p1", "problem_statement": "q" * 60, "test_patch": "tp1"}]
+            pq.write_table(pa.Table.from_pylist(rows), shard)
+            df = eda.load_stage_data(d, "step4", repos=["octocat/widgets"])
+            self.assertEqual(len(df), 1)
+            self.assertEqual(df["repo_stem"].iloc[0], "octocat__widgets")
+            self.assertEqual(df["instance_id"].iloc[0], "r-1")
+            self.assertEqual(df["test_patch"].iloc[0], "tp1")
+
 
 class TestScalarFirstStep6Step7(unittest.TestCase):
     def _fixtures(self, d):
