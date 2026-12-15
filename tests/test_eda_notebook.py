@@ -1,20 +1,20 @@
 """
-TDD unit tests for `notebooks/eda/eda.py` — Stage 0 (EDA foundation
-helpers), Stage 1 (pipeline funnel + repository skew), and the import-safe
-data-loading block (Task 2).
+Unit tests for the EDA notebook package — `notebooks/eda/eda_helpers/` (data
+discovery + stage loaders, analysis metrics, theme + Stage 1 charts) and the
+`notebooks/eda/eda.py` notebook itself (Sections 1-3).
 
-The EDA notebook is a self-contained `# %% [code id=...]` / `# %% [markdown
-id=...]` percent-format script (synced via notebooks/nb_sync.py) whose pure
-helpers and loaders must be importable/exec-able with zero top-level side
-effects (no local I/O, no google.colab import, no CLI execution at import
-time). These tests load the script as a module and exercise every helper and
-loader interface against synthetic fixtures, plus a headless Matplotlib chart
-smoke test.
+The eda_helpers package must be importable with zero top-level side effects (no
+filesystem I/O beyond ``Path.exists()`` probes, no ``google.colab`` import, no
+``matplotlib`` import at module import time). These tests import the package,
+exercise every helper and loader interface against synthetic fixtures, run a
+headless Matplotlib chart smoke test, and verify that the notebook is readable
+(no dev jargon, short def-free cells) and executes top-to-bottom in a
+subprocess over a synthetic fixture.
 """
 
-import importlib.util
 import json
 import math
+import re
 import sys
 import tempfile
 import unittest
@@ -28,27 +28,22 @@ import matplotlib
 matplotlib.use("Agg", force=True)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-EDA_PY = REPO_ROOT / "notebooks" / "eda" / "eda.py"
+EDA_DIR = REPO_ROOT / "notebooks" / "eda"
+EDA_PY = EDA_DIR / "eda.py"
+EDA_HELPERS_INIT = EDA_DIR / "eda_helpers" / "__init__.py"
 
 
-def _load_eda():
-    """Import notebooks/eda/eda.py as a module (raises FileNotFoundError in RED state).
-
-    The module is registered as importable name ``eda`` with ``notebooks/eda``
-    on ``sys.path`` so ``importlib.reload(eda)`` (used by TestResolveDataDirOrder)
-    can re-find the spec via the standard path-based finders.
-    """
-    eda_dir = str(EDA_PY.parent)
+def _load_eda_helpers():
+    """Import the `eda_helpers` package from notebooks/eda (zero side effects required)."""
+    eda_dir = str(EDA_DIR)
     if eda_dir not in sys.path:
         sys.path.insert(0, eda_dir)
-    spec = importlib.util.spec_from_file_location("eda", EDA_PY)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["eda"] = module
-    spec.loader.exec_module(module)
-    return module
+    import eda_helpers
+
+    return eda_helpers
 
 
-eda = _load_eda()
+eda = _load_eda_helpers()
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +125,7 @@ def _synthetic_funnel_df():
 
 
 # ---------------------------------------------------------------------------
-# Stage 0 helper tests
+# Helper unit tests (metrics, tiers, summaries)
 # ---------------------------------------------------------------------------
 
 
@@ -536,7 +531,7 @@ class TestLoadOrComputeStage(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# Stage 1 tests
+# Stage 1 funnel & chart tests
 # ---------------------------------------------------------------------------
 
 
@@ -633,39 +628,46 @@ class TestStage1ChartsSmoke(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# Task 2 — import-safety, data-dir resolution, and stage loaders
+# Import-safety, data-dir resolution, and stage loaders
 # ---------------------------------------------------------------------------
 
 
 class TestZeroSideEffectImport(unittest.TestCase):
     def test_import_has_no_io_and_no_colab(self):
-        import subprocess, tempfile, os, sys
+        import subprocess, tempfile, os
         with tempfile.TemporaryDirectory() as td:
             probe = (
-                "import importlib.util, sys, json, os;"
+                "import sys, json, os;"
                 "os.chdir(%r);"
-                "spec = importlib.util.spec_from_file_location('eda_notebook', %r);"
-                "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m);"
-                "print(json.dumps({'colab': any(k.startswith('google.colab') for k in sys.modules)}))"
-                % (td, str(EDA_PY))
+                "sys.path.insert(0, %r);"
+                "import eda_helpers;"
+                "print(json.dumps({"
+                "'colab': any(k.startswith('google.colab') for k in sys.modules),"
+                "'matplotlib': 'matplotlib' in sys.modules}))"
+                % (td, str(EDA_DIR))
             )
             r = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn('"colab": false', r.stdout)
+            self.assertIn('"matplotlib": false', r.stdout)
             self.assertFalse((Path(td) / "eda_cache").exists())
+            self.assertTrue(EDA_HELPERS_INIT.exists())
 
 
 class TestResolveDataDirOrder(unittest.TestCase):
     def _call(self, monkeypatch_env, chdir):
         import os, importlib
+        saved_sys_path = list(sys.path)
         for key in ("DATA_DIR", "DS_DATA_DIR"):
             os.environ.pop(key, None)
         os.environ.update(monkeypatch_env)
         try:
             os.chdir(chdir)
-            importlib.reload(eda)  # re-runs resolve_data_dir() at module level
+            importlib.reload(eda.loaders)  # re-runs resolve_data_dir() at module level
+            importlib.reload(eda)  # re-exports the recomputed DATA_DIR
             return eda.DATA_DIR
         finally:
+            sys.path[:] = saved_sys_path
             for key in ("DATA_DIR", "DS_DATA_DIR"):
                 os.environ.pop(key, None)
             os.chdir(REPO_ROOT)
@@ -831,13 +833,90 @@ class TestStep5Decode(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as td:
             self._fixtures(Path(td))
-            saved = eda.step5_codec
-            eda.step5_codec = None
+            saved = eda.loaders.step5_codec
+            eda.loaders.step5_codec = None
             try:
                 df = eda.load_stage_data(Path(td), "step5", repos=["alpha"])
                 self.assertEqual(df["positive_id"].iloc[0], "a.py/f1")
             finally:
-                eda.step5_codec = saved
+                eda.loaders.step5_codec = saved
+
+
+# ---------------------------------------------------------------------------
+# Notebook readability & top-to-bottom execution
+# ---------------------------------------------------------------------------
+
+
+class TestNotebookReadabilityAndExecution(unittest.TestCase):
+    @staticmethod
+    def _parse_cells(py_text: str) -> list[dict]:
+        cells, current = [], None
+        for line in py_text.splitlines():
+            match = re.match(r"^# %% \[(code|markdown)(?: id=[^\s\]]+)?\]", line)
+            if match:
+                current = {"kind": match.group(1), "lines": []}
+                cells.append(current)
+            elif current is not None:
+                current["lines"].append(line)
+        return cells
+
+    def test_section_headings_present_and_no_dev_jargon(self):
+        text = EDA_PY.read_text(encoding="utf-8")
+        for heading in ("Section 1", "Section 2", "Section 3"):
+            self.assertIn(heading, text)
+        for banned in ("Cell Group", "pytest", "Task 2", "compatibility helpers"):
+            self.assertNotIn(banned, text, msg=f"dev jargon leaked into notebook: {banned!r}")
+
+    def test_code_cells_are_short_and_def_free(self):
+        cells = self._parse_cells(EDA_PY.read_text(encoding="utf-8"))
+        code_cells = [cell for cell in cells if cell["kind"] == "code"]
+        self.assertGreaterEqual(len(code_cells), 5)
+        for cell in code_cells:
+            self.assertLessEqual(
+                len(cell["lines"]), 35, msg=f"code cell too long: {cell['lines'][:3]}..."
+            )
+            for line in cell["lines"]:
+                self.assertLessEqual(len(line), 100, msg=f"line too long: {line!r}")
+                self.assertIsNone(
+                    re.match(r"^\s*def\s", line), msg=f"def in notebook cell: {line!r}"
+                )
+
+    def test_executes_top_to_bottom_and_writes_stage1_charts(self):
+        import os
+        import subprocess
+
+        m5, m6, m7 = _synthetic_manifests()
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td) / "data"
+            data_dir.mkdir()
+            for name, payload in (
+                ("step5_gdrive_manifest.json", m5),
+                ("step6_gdrive_manifest.json", m6),
+                ("step7_gdrive_manifest.json", m7),
+            ):
+                (data_dir / name).write_text(json.dumps(payload))
+            env = dict(os.environ, DATA_DIR=str(data_dir))
+            result = subprocess.run(
+                [sys.executable, str(EDA_PY)],
+                capture_output=True,
+                text=True,
+                env=env,
+                cwd=td,
+                timeout=300,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            charts_dir = data_dir / "eda_cache" / "charts"
+            written = sorted(p.name for p in charts_dir.glob("*.png")) if charts_dir.exists() else []
+            self.assertEqual(
+                written,
+                [
+                    "stage1_1a_funnel.png",
+                    "stage1_1b_repo_tiers.png",
+                    "stage1_1c_repo_skew.png",
+                ],
+            )
+            for name in written:
+                self.assertGreater((charts_dir / name).stat().st_size, 0, msg=name)
 
 
 if __name__ == "__main__":
