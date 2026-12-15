@@ -862,9 +862,17 @@ class TestNotebookReadabilityAndExecution(unittest.TestCase):
 
     def test_section_headings_present_and_no_dev_jargon(self):
         text = EDA_PY.read_text(encoding="utf-8")
-        for heading in ("Section 1", "Section 2", "Section 3"):
+        for heading in ("## 1. ", "## 2. ", "## 3. "):
             self.assertIn(heading, text)
-        for banned in ("Cell Group", "pytest", "Task 2", "compatibility helpers"):
+        for banned in (
+            "Cell Group",
+            "Section 1",
+            "Section 2",
+            "Section 3",
+            "pytest",
+            "Task 2",
+            "compatibility helpers",
+        ):
             self.assertNotIn(banned, text, msg=f"dev jargon leaked into notebook: {banned!r}")
 
     def test_code_cells_are_short_and_def_free(self):

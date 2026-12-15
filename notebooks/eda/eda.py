@@ -12,11 +12,11 @@
 #
 # **Reader guide**
 #
-# 1. **Section 1 — Setup & Data Discovery** — locate the local `data/` tree and
+# 1. **Setup & Data Discovery** — locate the local `data/` tree and
 #    import the shared helpers from `notebooks/eda/eda_helpers/`.
-# 2. **Section 2 — Pipeline Corpus Overview & Data Quality** — corpus funnel
+# 2. **Pipeline Corpus Overview & Data Quality** — corpus funnel
 #    from the step5/6/7 manifests, plus a schema/quality profile of a sample shard.
-# 3. **Section 3 — Repository Attrition, Tiers & Distribution Skew** — how many
+# 3. **Repository Attrition, Tiers & Distribution Skew** — how many
 #    repositories survive each stage, their size tiers, and how extremely
 #    skewed the per-repository counts are.
 #
@@ -24,7 +24,7 @@
 # `metrics`, `charts`); this notebook only orchestrates them.
 
 # %% [markdown id=b2c3d4e5]
-# ## Section 1 — Setup & Data Discovery
+# ## 1. Setup & Data Discovery
 #
 # `resolve_data_dir()` (in `eda_helpers/loaders.py`) resolves the corpus location
 # in order: the `DATA_DIR` / `DS_DATA_DIR` environment variables, a `./data`
@@ -86,7 +86,7 @@ print(f"CHART_DIR      -> {CHART_DIR}")
 print(f"SELECTED_REPOS -> {SELECTED_REPOS}")
 
 # %% [markdown id=e5f6a7b8]
-# ## Section 2 — Pipeline Corpus Overview & Data Quality
+# ## 2. Pipeline Corpus Overview & Data Quality
 #
 # The pipeline has seven stages: PyPI package ranking (step 1), GitHub repo
 # filtering (step 2), PR/issue scraping into tasks (step 3), task-instance
@@ -145,7 +145,7 @@ sample_df.head(3)
 summarize_table_quality(sample_df)
 
 # %% [markdown id=e1f2a3b4]
-# ## Section 3 — Repository Attrition, Tiers & Distribution Skew
+# ## 3. Repository Attrition, Tiers & Distribution Skew
 #
 # Training splits inherit whatever skew the corpus has, so repository
 # attrition and per-repository imbalance matter as much as raw instance
