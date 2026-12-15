@@ -14,6 +14,10 @@
 #    of the final filtered examples.
 # 3. **Repository Tiers, Attrition & Distribution Skew** — repository
 #    concentration and implications for model training and split design.
+# 4. **PyPI Sourcing & URL Audit** — how completely ranked packages resolve
+#    to GitHub repositories, and where packages share one repository.
+# 5. **Issue Quality, Patch Breadth & Timeline** — how substantial problems
+#    and fixes are, and over what period tasks were created.
 
 # %% [code id=c3d4e5f6]
 import sys
@@ -186,3 +190,127 @@ for chart_path in chart_paths:
 #   (expanded) and **0.85** (filtered). Sampling and train/validation splits
 #   should stratify or cap by repository tier so a handful of mega-repositories
 #   do not dominate training.
+
+# %% [markdown id=4a4b4c4d]
+# ## 4. PyPI Sourcing & URL Audit
+#
+# Corpus construction starts from ranked PyPI packages, but only packages
+# whose homepage resolves to a GitHub repository can enter the pipeline. The
+# audit below asks how often that resolution succeeds, whether failures are
+# mostly missing links or unparseable ones, and how often several packages
+# point at the same repository.
+
+# %% [code id=4e4f4041]
+from eda_helpers import (
+    format_stage2_collisions_table,
+    format_stage2_crawl_dropoff_table,
+    format_stage2_url_audit_table,
+    format_stage3_issue_patch_table,
+    format_temporal_span_table,
+    load_or_compute_stage2_audit,
+    load_or_compute_stage3_task_metrics,
+    make_stage2_charts,
+    make_stage3_charts,
+    summarize_task_metric_frame,
+)
+
+# %% [code id=4a5b6c7d]
+stage2 = load_or_compute_stage2_audit(data_dir, cache_dir=cache_dir)
+audit_table = format_stage2_url_audit_table(stage2["audit"])
+audit_table.set_index("Measure")
+
+# %% [code id=5a6b7c8d]
+collisions_table = format_stage2_collisions_table(stage2["collisions"], n=5)
+collisions_table.set_index("Repository")
+
+# %% [code id=6a7b8c9d]
+dropoff_table = format_stage2_crawl_dropoff_table(
+    stage2["dropoffs"], total=stage2["total_step2_repositories"]
+)
+dropoff_table.set_index("Coverage Check")
+
+# %% [code id=7a8b9c0d]
+stage2_chart_paths = make_stage2_charts(stage2["audit"], stage2["collisions"], chart_dir)
+
+for chart_path in stage2_chart_paths:
+    if display is not None:
+        display(Image(filename=str(chart_path)))
+
+# %% [markdown id=4d4e4f40]
+# ### Key Takeaways
+#
+# - **Most ranked packages resolve to GitHub:** **9,512** of **11,000**
+#   packages (**86.5%**) carry a valid GitHub link, covering **7,766** distinct
+#   repositories. Failures are overwhelmingly missing links (**1,454**), with
+#   only **28** non-GitHub links and **6** unparseable links.
+# - **Valid-link packages skew slightly more popular:** their median package
+#   ranking is **5,396** versus **6,053** for dropped packages (lower rank
+#   number = more popular). Recorded stars are sparse among dropped packages
+#   (just 22 have them), so ranking is the clearer popularity signal.
+# - **Package count overstates repository diversity:** **282** repositories
+#   are shared by more than one package, led by stub and generated-SDK clusters
+#   such as `youtype/mypy_boto3_builder` (**398** packages). Downstream
+#   scraping coverage is near-complete: matched by repository name, only
+#   **74** discovered repositories (**1.0%**) are absent from task scraping
+#   and **71** (**0.9%**) from pull-request scraping.
+
+# %% [markdown id=5a5b5c5d]
+# ## 5. Issue Quality, Patch Breadth & Timeline
+#
+# Each candidate task pairs a problem description with a code fix. Comparing
+# raw scraped tasks with deduplicated assembled tasks shows whether assembly
+# preserves substantive issues and focused patches, while creation dates
+# reveal the historical span the corpus covers.
+
+# %% [code id=5e5f5051]
+task_metrics = load_or_compute_stage3_task_metrics(data_dir, cache_dir=cache_dir)
+raw_metrics = (
+    task_metrics.loc[task_metrics["stage"] == "raw"]
+    if "stage" in task_metrics.columns
+    else task_metrics.iloc[0:0]
+)
+dedup_metrics = (
+    task_metrics.loc[task_metrics["stage"] == "deduplicated"]
+    if "stage" in task_metrics.columns
+    else task_metrics.iloc[0:0]
+)
+
+# %% [code id=5a6b7c9d]
+stats_by_label = {
+    "Raw Tasks": summarize_task_metric_frame(raw_metrics),
+    "Deduplicated Tasks": summarize_task_metric_frame(dedup_metrics),
+}
+issue_patch_table = format_stage3_issue_patch_table(stats_by_label)
+issue_patch_table
+
+# %% [code id=6b7c8d9e]
+temporal_source = dedup_metrics if not dedup_metrics.empty else raw_metrics
+temporal_table = format_temporal_span_table(temporal_source)
+temporal_table.set_index("Measure")
+
+# %% [code id=7b8c9d0e]
+stage3_chart_paths = make_stage3_charts(task_metrics, chart_dir)
+
+for chart_path in stage3_chart_paths:
+    if display is not None:
+        display(Image(filename=str(chart_path)))
+
+# %% [markdown id=5d5e5f60]
+# ### Key Takeaways
+#
+# - **Problems are substantive, not stubs:** median problem statements run
+#   **126** words (**1,012** characters) for raw tasks and **131** words
+#   (**1,061** characters) after assembly, with only **1.4%** / **1.3%**
+#   shorter than 50 characters. Assembly retains **260,639** of **396,124**
+#   raw tasks (**65.8%**) without thinning typical issue length.
+# - **Hints are often absent, more so before assembly:** over half of tasks
+#   have hints shorter than 50 characters (**55.7%** raw; **50.4%**
+#   deduplicated), and the median raw task has no hint words at all versus
+#   **7** words after assembly — retrieval signals should not assume hints.
+# - **Typical fixes are focused and stable across assembly:** both task sets
+#   median **2** files changed, **4** diff hunks, **20** lines added, and
+#   **5** lines deleted, so deduplication preserves fix breadth.
+# - **The assembled corpus spans more than fifteen years of activity:**
+#   deduplicated tasks were created from **2011-01-14** to **2026-11-06**
+#   (**5,775** days), with volume building steadily and accelerating sharply
+#   in the most recent years.

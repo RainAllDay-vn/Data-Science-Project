@@ -10,9 +10,14 @@ probes performed by :func:`resolve_data_dir`.
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.util
 import json
+from array import array as _c_array
 import os
 import re
+import struct
+import tempfile
 import warnings
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -27,7 +32,19 @@ try:
 except ImportError:
     step5_codec = None
 
-from .memory import check_ram_budget, configure_memory_cap, get_active_ram_cap_mb, trim_memory
+from .memory import (
+    check_ram_budget,
+    configure_memory_cap,
+    get_active_ram_cap_mb,
+    release_buffers,
+    trim_memory,
+)
+from .metrics import (
+    _patch_counts_fast,
+    audit_step2_urls,
+    count_pypi_repo_collisions,
+    step2_crawl_dropoffs,
+)
 
 _COLAB_DRIVE_DATA_DIRS = (
     "/content/drive/MyDrive/Data Science/data",
@@ -360,7 +377,11 @@ def _load_step2_frame(data_dir: Path, repos_norm: set[str] | None, max_rows: int
 
 
 def _load_step3_frame(
-    data_dir: Path, repos_norm: set[str] | None, max_rows: int | None, max_ram_mb: int | None = None
+    data_dir: Path,
+    repos_norm: set[str] | None,
+    max_rows: int | None,
+    max_ram_mb: int | None = None,
+    columns: Sequence[str] | None = None,
 ) -> pd.DataFrame:
     stage_dir = data_dir / "step3_output"
     frames: list[pd.DataFrame] = []
@@ -374,10 +395,22 @@ def _load_step3_frame(
             if repos_norm and stem not in repos_norm:
                 continue
             if shard.suffix == ".parquet":
-                frame = _read_parquet_columns_scalar_first(shard)
+                if columns is None:
+                    frame = _read_parquet_columns_scalar_first(shard)
+                else:
+                    # Task and PR shards carry different fields, so intersect
+                    # the request with each shard's schema instead of failing
+                    # the whole load on the first heterogeneous shard.
+                    schema_names = pq.read_schema(str(shard)).names
+                    selected = [str(name) for name in columns if str(name) in schema_names]
+                    if not selected:
+                        continue
+                    frame = _read_parquet_columns_scalar_first(shard, columns=selected)
             else:
                 records = _read_jsonl_records(shard)
                 frame = pd.DataFrame(records) if records else pd.DataFrame()
+                if columns is not None and not frame.empty:
+                    frame = frame.reindex(columns=[str(name) for name in columns])
             if frame.empty:
                 continue
             frame["repo_stem"] = stem
@@ -396,24 +429,20 @@ def _decode_step4_records(records: list[dict]) -> list[dict]:
     for record in records:
         row = dict(record)
         payload_raw = row.pop("payload_json", None)
-        payload = None
-        if isinstance(payload_raw, str) and payload_raw.strip():
-            try:
-                payload = json.loads(payload_raw)
-            except json.JSONDecodeError:
-                payload = None
-        elif isinstance(payload_raw, dict):
-            payload = payload_raw
-        if isinstance(payload, dict):
-            for key, value in payload.items():
-                row.setdefault(key, value)
+        payload, _malformed = _decode_payload_dict_counted(payload_raw)
+        for key, value in payload.items():
+            row.setdefault(key, value)
         row["test_patch"] = row.get("test_patch")
         rows.append(row)
     return rows
 
 
 def _load_step4_frame(
-    data_dir: Path, repos_norm: set[str] | None, max_rows: int | None, max_ram_mb: int | None = None
+    data_dir: Path,
+    repos_norm: set[str] | None,
+    max_rows: int | None,
+    max_ram_mb: int | None = None,
+    columns: Sequence[str] | None = None,
 ) -> pd.DataFrame:
     stage_dir = data_dir / "step4_output"
     shards: list[tuple[Path, str]] = [
@@ -446,6 +475,14 @@ def _load_step4_frame(
         frame["repo_stem"] = stem
         if max_rows:
             frame = frame.head(max_rows)
+        if columns is not None:
+            # Decoded payload fields only exist after decoding, so the
+            # column selection happens on the decoded frame (the raw
+            # payload column itself is replaced by its decoded fields).
+            selected = [str(name) for name in columns if str(name) in frame.columns]
+            if "repo_stem" not in selected:
+                selected.append("repo_stem")
+            frame = frame[selected]
         _stream_budget_checkpoint(shard_index, max_ram_mb, "step4")
         frames.append(frame)
     if not frames:
@@ -550,9 +587,13 @@ def load_stage_data(
     if stage == "step2":
         return _load_step2_frame(data_dir, repos_norm, max_rows_per_repo)
     if stage == "step3":
-        return _load_step3_frame(data_dir, repos_norm, max_rows_per_repo, max_ram_mb)
+        return _load_step3_frame(
+            data_dir, repos_norm, max_rows_per_repo, max_ram_mb, columns=columns
+        )
     if stage == "step4":
-        return _load_step4_frame(data_dir, repos_norm, max_rows_per_repo, max_ram_mb)
+        return _load_step4_frame(
+            data_dir, repos_norm, max_rows_per_repo, max_ram_mb, columns=columns
+        )
     if stage == "step5":
         return _load_step5_frame(
             data_dir, repos_norm, max_rows_per_repo, decode_step5, include_nested, max_ram_mb
@@ -1143,3 +1184,859 @@ def load_or_compute_stage(
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     frame.to_parquet(cache_path)
     return frame
+
+
+def load_or_compute_stage2_audit(
+    data_dir: Path, cache_dir: Path | None = None, force: bool = False
+) -> dict:
+    """Step 2 URL audit, repository collisions, and crawl drop-off stems.
+
+    The audit itself is computed from the small Step 1 ranking frame, the
+    collision counts are cached as ``stage2_collisions.parquet`` when
+    ``cache_dir`` is given, and crawl coverage compares only shard
+    *filenames* under the task/PR scraping outputs — no task or PR rows are
+    read for this summary. Those shard filenames predominantly key by
+    repository name alone (the owner is omitted, with occasional
+    owner-prefixed variants), so coverage is matched on the repository-name
+    component and then mapped back to the original owner/repository strings
+    for display. Missing stage directories warn and simply yield empty
+    components so partial data checkouts still work.
+    """
+    data_dir = Path(data_dir)
+    step1_df = load_stage_data(data_dir, "step1")
+    audit = audit_step2_urls(step1_df)
+
+    def _compute_collisions() -> pd.DataFrame:
+        return count_pypi_repo_collisions(step1_df)
+
+    if cache_dir is not None:
+        collisions = load_or_compute_stage(
+            Path(cache_dir) / "stage2_collisions.parquet",
+            force=force,
+            compute_fn=_compute_collisions,
+        )
+    else:
+        collisions = _compute_collisions()
+
+    step2_df = load_stage_data(data_dir, "step2")
+    step2_stems = (
+        [str(value) for value in step2_df["owner_repo"]] if "owner_repo" in step2_df.columns else []
+    )
+
+    def _shard_names(sub_dir: Path) -> list[str]:
+        if not sub_dir.is_dir():
+            return []
+        return [path.name for path in sorted(sub_dir.glob("*.parquet"))]
+
+    def _repository_name_key(value: str, is_filename: bool = False) -> str:
+        text = str(value)
+        if is_filename:
+            text = Path(text).name
+            stem, dot, ext = text.rpartition(".")
+            if dot and stem and ext.replace("-", "").replace("_", "").isalnum():
+                text = stem
+            changed = True
+            while changed:
+                changed = False
+                for suffix in _REPO_SHARD_SUFFIXES:
+                    if text.endswith(suffix) and len(text) > len(suffix):
+                        text = text[: -len(suffix)]
+                        changed = True
+                        break
+        else:
+            text = text.rstrip("/").split("/")[-1]
+        if "__" in text:
+            text = text.rsplit("__", 1)[-1]
+        return text
+
+    step2_keys = [_repository_name_key(stem) for stem in step2_stems]
+    task_keys = [
+        _repository_name_key(name, is_filename=True)
+        for name in _shard_names(data_dir / "step3_output" / "tasks")
+    ]
+    pr_keys = [
+        _repository_name_key(name, is_filename=True)
+        for name in _shard_names(data_dir / "step3_output" / "prs")
+    ]
+    key_dropoffs = step2_crawl_dropoffs(step2_keys, task_keys, pr_keys)
+
+    def _expand_to_originals(missing_keys: list[str]) -> list[str]:
+        queues: dict[str, list[str]] = {}
+        for original, key in zip(step2_stems, step2_keys):
+            queues.setdefault(key, []).append(original)
+        expanded = []
+        for key in missing_keys:
+            queue = queues.get(key) or []
+            if queue:
+                expanded.append(queue.pop(0))
+        return sorted(expanded)
+
+    dropoffs = {
+        "tasks_missing": _expand_to_originals(key_dropoffs["tasks_missing"]),
+        "prs_missing": _expand_to_originals(key_dropoffs["prs_missing"]),
+    }
+    return {
+        "audit": audit,
+        "collisions": collisions,
+        "dropoffs": dropoffs,
+        "total_step2_repositories": int(len(step2_stems)),
+    }
+
+
+# Streaming batch cap for task-metric extraction. Real 1,024-row task
+# batches can exceed 1 GiB of patch/test-patch text (generated-code and
+# tree-sitter shards), which breaches the RAM cap on batch materialization
+# alone; 128-row batches bound the transient decode/copy footprint while
+# keeping per-shard checkpoint trimming effective.
+_STREAM_BATCH_SIZE = 128
+_STEP3_STREAM_COLUMNS = [
+    "repo",
+    "problem_statement",
+    "hints_text",
+    "patch",
+    "test_patch",
+    "created_at",
+]
+_STEP4_STREAM_COLUMNS = ["repo", "payload_json"]
+# Shards whose patch/payload column exceeds this uncompressed size are
+# decoded with the bounded page-streaming column reader below: Arrow
+# materializes whole row groups, and a handful of shards carry >1 GiB of
+# patch text in a single row group, which would spike past the RAM cap no
+# matter how small the streaming batch is. Only a few percent of shards trip this.
+_GIANT_SHARD_BYTES = 32 * 1048576
+_STAGE3_METRIC_COLUMNS = [
+    "stage",
+    "repo",
+    "ps_chars",
+    "ps_words",
+    "hints_chars",
+    "hints_words",
+    "files_changed",
+    "hunks",
+    "lines_added",
+    "lines_deleted",
+    "created_at_utc",
+]
+
+
+def _empty_stage3_task_metrics() -> pd.DataFrame:
+    frame = pd.DataFrame(
+        {
+            "stage": pd.Series([], dtype=object),
+            "repo": pd.Series([], dtype=object),
+            "ps_chars": pd.Series([], dtype="int64"),
+            "ps_words": pd.Series([], dtype="int64"),
+            "hints_chars": pd.Series([], dtype="int64"),
+            "hints_words": pd.Series([], dtype="int64"),
+            "files_changed": pd.Series([], dtype="int64"),
+            "hunks": pd.Series([], dtype="int64"),
+            "lines_added": pd.Series([], dtype="int64"),
+            "lines_deleted": pd.Series([], dtype="int64"),
+            "created_at_utc": pd.Series([], dtype="datetime64[ns, UTC]"),
+        }
+    )
+    return frame[_STAGE3_METRIC_COLUMNS]
+
+
+def _metric_text(value: object) -> str:
+    if value is None:
+        return ""
+    try:
+        missing = pd.isna(value)
+    except Exception:
+        missing = False
+    if isinstance(missing, (bool,)) and bool(missing):
+        return ""
+    return value if isinstance(value, str) else str(value)
+
+
+def _decode_payload_dict_counted(raw: object) -> tuple[dict, bool]:
+    """Decode one ``payload_json`` value, returning ``(payload, malformed)``.
+
+    Dict payloads pass through unchanged and empty/``None`` payloads decode
+    to ``{}`` without being flagged; unparseable JSON, JSON that is not an
+    object, and non-string/non-dict values are flagged malformed and also
+    decode to ``{}`` so callers can emit one summary warning per shard
+    instead of warning per row.
+    """
+    if isinstance(raw, dict):
+        return raw, False
+    if isinstance(raw, str) and raw.strip():
+        try:
+            decoded = json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            return {}, True
+        return (decoded, False) if isinstance(decoded, dict) else ({}, True)
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return {}, False
+    return {}, True
+
+
+def _decode_payload_dict(raw: object) -> dict:
+    """Decode one ``payload_json`` value to a dict (``{}`` when malformed)."""
+    payload, _malformed = _decode_payload_dict_counted(raw)
+    return payload
+
+
+def _parse_created_list(values, count: int) -> list:
+    if not values:
+        return [pd.NaT] * count
+    try:
+        return pd.to_datetime(
+            pd.Series(list(values)), errors="coerce", utc=True, format="mixed"
+        ).tolist()
+    except (TypeError, ValueError):
+        return pd.to_datetime(pd.Series(list(values)), errors="coerce", utc=True).tolist()
+
+
+def _compact_row(stage_label, repo_value, problem, hints, patch, created_ts) -> tuple:
+    problem_text = _metric_text(problem)
+    hints_text = _metric_text(hints)
+    patch_text = _metric_text(patch)
+    files_changed, hunks, lines_added, lines_deleted = _patch_counts_fast(patch_text)
+    return (
+        stage_label,
+        _metric_text(repo_value),
+        len(problem_text),
+        len(problem_text.split()),
+        len(hints_text),
+        len(hints_text.split()),
+        files_changed,
+        hunks,
+        lines_added,
+        lines_deleted,
+        created_ts,
+    )
+
+
+def _compact_row_from_payload(stage_label, payload, column_repo, fallback_repo, created_ts) -> tuple:
+    """Compact metric row for one decoded payload (shared by both readers)."""
+    return _compact_row(
+        stage_label,
+        payload.get("repo") or column_repo or fallback_repo,
+        payload.get("problem_statement", ""),
+        payload.get("hints_text", ""),
+        payload.get("patch", ""),
+        created_ts,
+    )
+
+
+def _extract_compact_rows(
+    shard_path: Path, stage_label: str, fallback_repo: str, payload_mode: bool | None
+) -> list[tuple]:
+    """Decode one task shard into compact metric rows (see _compute_stage3...)."""
+    shard_path = Path(shard_path)
+    parquet_file = pq.ParquetFile(str(shard_path))
+    names = parquet_file.schema_arrow.names
+    use_payload = ("payload_json" in names) if payload_mode is None else payload_mode
+    rows: list[tuple] = []
+    if use_payload and "payload_json" in names:
+        read_columns = [name for name in _STEP4_STREAM_COLUMNS if name in names]
+        malformed_payloads = 0
+        for batch in parquet_file.iter_batches(
+            batch_size=_STREAM_BATCH_SIZE, columns=read_columns
+        ):
+            repo_column = batch.column("repo").to_pylist() if "repo" in read_columns else []
+            decoded = [
+                _decode_payload_dict_counted(raw)
+                for raw in batch.column("payload_json").to_pylist()
+            ]
+            malformed_payloads += sum(1 for _payload, bad in decoded if bad)
+            payloads = [payload for payload, _bad in decoded]
+            created_values = [payload.get("created_at") for payload in payloads]
+            parsed_dates = _parse_created_list(created_values, batch.num_rows)
+            for index, payload in enumerate(payloads):
+                column_repo = repo_column[index] if index < len(repo_column) else None
+                rows.append(
+                    _compact_row_from_payload(
+                        stage_label,
+                        payload,
+                        column_repo,
+                        fallback_repo,
+                        parsed_dates[index] if index < len(parsed_dates) else pd.NaT,
+                    )
+                )
+            del batch, decoded, payloads, repo_column, created_values, parsed_dates
+            trim_memory()
+            check_ram_budget(context="Stage 3 task metrics")
+        if malformed_payloads:
+            warnings.warn(
+                f"Found {malformed_payloads} malformed payload_json rows in "
+                f"{shard_path.name}; treated as empty payloads"
+            )
+    else:
+        # test_patch values are not needed for breadth metrics, and decoding
+        # them spikes memory on shards where test patches are GB-scale.
+        read_columns = [
+            name for name in _STEP3_STREAM_COLUMNS if name in names and name != "test_patch"
+        ]
+        for batch in parquet_file.iter_batches(
+            batch_size=_STREAM_BATCH_SIZE, columns=read_columns
+        ):
+            data = {name: batch.column(name).to_pylist() for name in read_columns}
+            count = batch.num_rows
+            repos = data.get("repo") or [fallback_repo] * count
+            problems = data.get("problem_statement") or [""] * count
+            hints = data.get("hints_text") or [""] * count
+            patches = data.get("patch") or [""] * count
+            parsed_dates = _parse_created_list(data.get("created_at") or [None] * count, count)
+            for index in range(count):
+                rows.append(
+                    _compact_row(
+                        stage_label,
+                        repos[index] if index < len(repos) else fallback_repo,
+                        problems[index] if index < len(problems) else "",
+                        hints[index] if index < len(hints) else "",
+                        patches[index] if index < len(patches) else "",
+                        parsed_dates[index] if index < len(parsed_dates) else pd.NaT,
+                    )
+                )
+            del batch, data, repos, problems, hints, patches, parsed_dates
+            trim_memory()
+            check_ram_budget(context="Stage 3 task metrics")
+    del parquet_file
+    return rows
+
+
+def _shard_uncompressed_size(shard_path: Path, columns: set[str]) -> tuple[int, list[str]]:
+    try:
+        parquet_file = pq.ParquetFile(str(shard_path))
+    except Exception:
+        return (0, [])
+    names = parquet_file.schema_arrow.names
+    total = 0
+    for rg_index in range(parquet_file.metadata.num_row_groups):
+        row_group = parquet_file.metadata.row_group(rg_index)
+        for col_index, name in enumerate(names):
+            if name in columns:
+                total += int(row_group.column(col_index).total_uncompressed_size)
+    del parquet_file
+    return (total, names)
+
+
+class _ManualColumnError(ValueError):
+    """Raised when the bounded column reader cannot decode a column chunk."""
+
+
+def _read_uvarint(data: bytes, pos: int) -> tuple[int, int]:
+    """Decode one unsigned varint at ``pos``; return ``(value, next_pos)``."""
+    result = 0
+    shift = 0
+    while True:
+        byte = data[pos]
+        pos += 1
+        result |= (byte & 0x7F) << shift
+        if not (byte & 0x80):
+            return result, pos
+        shift += 7
+
+
+def _zigzag_decode(value: int) -> int:
+    """Map an unsigned zigzag-encoded integer back to its signed value."""
+    return (value >> 1) ^ -(value & 1)
+
+
+def _parse_thrift_value(data: bytes, pos: int, type_id: int):
+    """Parse one Thrift-compact value of ``type_id`` at ``pos`` in ``data``.
+
+    Returns ``(value, next_pos)``; supports the primitive, binary, list,
+    map, and struct compact type ids the Parquet page headers use.
+    """
+    if type_id == 1:
+        return True, pos
+    if type_id == 2:
+        return False, pos
+    if type_id == 3:
+        return struct.unpack_from("<b", data, pos)[0], pos + 1
+    if type_id in (4, 5, 6):
+        raw, pos = _read_uvarint(data, pos)
+        return _zigzag_decode(raw), pos
+    if type_id == 7:
+        return struct.unpack_from("<d", data, pos)[0], pos + 8
+    if type_id == 8:
+        size, pos = _read_uvarint(data, pos)
+        return data[pos : pos + size], pos + size
+    if type_id in (9, 10):
+        header = data[pos]
+        pos += 1
+        size = (header >> 4) & 0xF
+        elem_type = header & 0xF
+        if size == 15:
+            size, pos = _read_uvarint(data, pos)
+        values = []
+        for _ in range(size):
+            value, pos = _parse_thrift_value(data, pos, elem_type)
+            values.append(value)
+        return values, pos
+    if type_id == 11:
+        size, pos = _read_uvarint(data, pos)
+        if size == 0:
+            return {}, pos
+        key_type = (data[pos] >> 4) & 0xF
+        value_type = data[pos] & 0xF
+        pos += 1
+        values = {}
+        for _ in range(size):
+            key, pos = _parse_thrift_value(data, pos, key_type)
+            value, pos = _parse_thrift_value(data, pos, value_type)
+            values[key] = value
+        return values, pos
+    if type_id == 12:
+        return _parse_thrift_struct(data, pos)
+    raise _ManualColumnError(f"unsupported thrift compact type {type_id}")
+
+
+def _parse_thrift_struct(data: bytes, pos: int):
+    """Parse a Thrift-compact struct at ``pos`` into ``{field_id: value}``."""
+    fields: dict[int, object] = {}
+    last_field_id = 0
+    while True:
+        header = data[pos]
+        pos += 1
+        if header == 0:
+            return fields, pos
+        type_id = header & 0xF
+        delta = (header >> 4) & 0xF
+        if delta == 0:
+            raw, pos = _read_uvarint(data, pos)
+            field_id = _zigzag_decode(raw)
+        else:
+            field_id = last_field_id + delta
+        fields[field_id], pos = _parse_thrift_value(data, pos, type_id)
+        last_field_id = field_id
+
+
+def _decode_rle_hybrid(data: bytes, bit_width: int, count: int) -> list[int]:
+    """Decode a Parquet RLE/bit-packed hybrid run of ``count`` integers."""
+    values: list[int] = []
+    pos = 0
+    mask = (1 << bit_width) - 1 if bit_width else 0
+    run_bytes = (bit_width + 7) // 8
+    while len(values) < count:
+        header, pos = _read_uvarint(data, pos)
+        if header & 1 == 0:
+            run = header >> 1
+            value = int.from_bytes(data[pos : pos + run_bytes], "little") & mask if run_bytes else 0
+            pos += run_bytes
+            values.extend([value] * run)
+        else:
+            total = (header >> 1) * 8
+            packed_bytes = (total * bit_width + 7) // 8
+            chunk = int.from_bytes(data[pos : pos + packed_bytes], "little")
+            pos += packed_bytes
+            for index in range(total):
+                values.append(((chunk >> (index * bit_width)) & mask) if bit_width else 0)
+    return values[:count]
+
+
+class _ZstdInBuffer(ctypes.Structure):
+    """``ZSTD_inBuffer`` view over one compressed chunk for streaming decode."""
+
+    _fields_ = [("src", ctypes.c_void_p), ("size", ctypes.c_size_t), ("pos", ctypes.c_size_t)]
+
+
+class _ZstdOutBuffer(ctypes.Structure):
+    """``ZSTD_outBuffer`` view over one reusable decompression chunk."""
+
+    _fields_ = [("dst", ctypes.c_void_p), ("size", ctypes.c_size_t), ("pos", ctypes.c_size_t)]
+
+
+_libzstd_cache: dict = {}
+
+
+def _load_libzstd():
+    """Load and cache ``libzstd`` via ctypes; ``None`` when unavailable."""
+    if "lib" in _libzstd_cache:
+        return _libzstd_cache["lib"]
+    lib = None
+    for candidate in (ctypes.util.find_library("zstd"), "libzstd.so.1", "libzstd.so"):
+        if not candidate:
+            continue
+        try:
+            lib = ctypes.CDLL(candidate)
+            break
+        except OSError:
+            continue
+    if lib is not None:
+        lib.ZSTD_createDCtx.restype = ctypes.c_void_p
+        lib.ZSTD_createDCtx.argtypes = []
+        lib.ZSTD_freeDCtx.argtypes = [ctypes.c_void_p]
+        lib.ZSTD_decompressStream.restype = ctypes.c_size_t
+        lib.ZSTD_decompressStream.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(_ZstdOutBuffer),
+            ctypes.POINTER(_ZstdInBuffer),
+        ]
+        lib.ZSTD_isError.restype = ctypes.c_uint
+        lib.ZSTD_isError.argtypes = [ctypes.c_size_t]
+    _libzstd_cache["lib"] = lib
+    return lib
+
+
+def _zstd_decompress_to_file(compressed: bytes, out_file) -> None:
+    """Stream-decompress one zstd frame into ``out_file`` in bounded chunks."""
+    lib = _load_libzstd()
+    if lib is None:
+        raise _ManualColumnError("libzstd is not available")
+    dctx = lib.ZSTD_createDCtx()
+    if not dctx:
+        raise _ManualColumnError("failed to create zstd decompression context")
+    try:
+        source = ctypes.create_string_buffer(compressed, len(compressed))
+        inbuf = _ZstdInBuffer(ctypes.cast(source, ctypes.c_void_p), len(compressed), 0)
+        out_chunk = ctypes.create_string_buffer(1 << 20)
+        while inbuf.pos < inbuf.size:
+            outbuf = _ZstdOutBuffer(ctypes.cast(out_chunk, ctypes.c_void_p), 1 << 20, 0)
+            result = lib.ZSTD_decompressStream(dctx, ctypes.byref(outbuf), ctypes.byref(inbuf))
+            if lib.ZSTD_isError(result):
+                raise _ManualColumnError("zstd decompression failed")
+            if outbuf.pos:
+                out_file.write(out_chunk.raw[: outbuf.pos])
+            if result == 0:
+                break
+    finally:
+        lib.ZSTD_freeDCtx(dctx)
+
+
+def _iter_column_values_bounded(shard_path: Path, column: str):
+    """Yield one column's string values row by row with bounded memory.
+
+    Only for giant dictionary-encoded ZSTD/UNCOMPRESSED chunks: the
+    dictionary page is stream-decompressed into a temporary spill file
+    (never held as one bytes object), each data page is decoded on its own,
+    and values are yielded one at a time so callers can discard each string
+    before the next is decoded. Raises :class:`_ManualColumnError` for any
+    unsupported encoding/compression so callers can fall back to Arrow.
+    """
+    parquet_file = pq.ParquetFile(str(shard_path))
+    names = parquet_file.schema_arrow.names
+    if column not in names:
+        raise _ManualColumnError(f"column {column!r} not present")
+    col_index = names.index(column)
+    nullable = parquet_file.schema_arrow.field(column).nullable
+    zstd_codec = pa.Codec("zstd") if _load_libzstd() is not None else None
+    for rg_index in range(parquet_file.metadata.num_row_groups):
+        row_group = parquet_file.metadata.row_group(rg_index)
+        chunk = row_group.column(col_index)
+        compression = str(chunk.compression).upper()
+        if compression not in ("ZSTD", "UNCOMPRESSED"):
+            raise _ManualColumnError(f"unsupported compression {compression}")
+        dict_offset = chunk.dictionary_page_offset
+        start = dict_offset if dict_offset is not None else chunk.data_page_offset
+        with open(shard_path, "rb") as handle:
+            handle.seek(start)
+            compressed = handle.read(int(chunk.total_compressed_size))
+        spill = None
+        try:
+            offsets: list[tuple[int, int]] | None = None
+            spill_fd = -1
+            pos = 0
+            while pos < len(compressed):
+                header, header_end = _parse_thrift_struct(compressed, pos)
+                header_len = header_end - pos
+                page_size = int(header[3])
+                page = compressed[pos + header_len : pos + header_len + page_size]
+                pos += header_len + page_size
+                page_type = int(header[1])
+                if page_type == 2:
+                    dict_header = header[7]
+                    if int(dict_header[2]) != 0:
+                        raise _ManualColumnError("dictionary page is not PLAIN encoded")
+                    spill = tempfile.TemporaryFile()
+                    if compression == "ZSTD":
+                        _zstd_decompress_to_file(page, spill)
+                    else:
+                        spill.write(page)
+                    spill.flush()
+                    spill_fd = spill.fileno()
+                    offsets = []
+                    spill_pos = 0
+                    for _ in range(int(dict_header[1])):
+                        entry_len = struct.unpack("<i", os.pread(spill_fd, 4, spill_pos))[0]
+                        offsets.append((spill_pos + 4, entry_len))
+                        spill_pos += 4 + entry_len
+                    del page
+                    continue
+                if page_type != 0 or 5 not in header:
+                    raise _ManualColumnError(f"unsupported page type {page_type}")
+                data_header = header[5]
+                num_values = int(data_header[1])
+                encoding = int(data_header[2])
+                if compression == "ZSTD":
+                    if zstd_codec is None:
+                        raise _ManualColumnError("zstd codec unavailable")
+                    raw = bytes(zstd_codec.decompress(page, decompressed_size=int(header[2])))
+                else:
+                    raw = page
+                del page
+                if nullable:
+                    enc_len = struct.unpack_from("<i", raw, 0)[0]
+                    levels = _decode_rle_hybrid(raw[4 : 4 + enc_len], 1, num_values)
+                    rest = raw[4 + enc_len :]
+                else:
+                    levels = [1] * num_values
+                    rest = raw
+                num_defined = sum(1 for level in levels if level > 0)
+                if encoding == 8:
+                    if offsets is None or spill_fd < 0:
+                        raise _ManualColumnError("dictionary-encoded page without dictionary")
+                    bit_width = rest[0]
+                    indices = iter(_decode_rle_hybrid(rest[1:], bit_width, num_defined))
+                    for level in levels:
+                        if level == 0:
+                            yield None
+                        else:
+                            entry_offset, entry_len = offsets[next(indices)]
+                            yield os.pread(spill_fd, entry_len, entry_offset).decode("utf-8")
+                elif encoding == 0:
+                    cursor = 0
+                    for level in levels:
+                        if level == 0:
+                            yield None
+                        else:
+                            entry_len = struct.unpack_from("<i", rest, cursor)[0]
+                            cursor += 4
+                            yield rest[cursor : cursor + entry_len].decode("utf-8")
+                            cursor += entry_len
+                else:
+                    raise _ManualColumnError(f"unsupported data encoding {encoding}")
+                del raw, rest
+        finally:
+            if spill is not None:
+                spill.close()
+    del parquet_file
+
+
+def _extract_compact_rows_bounded(
+    shard_path: Path, stage_label: str, fallback_repo: str, payload_mode: bool
+) -> list[tuple]:
+    """Compact rows for one giant shard: bounded giant column, Arrow for the rest."""
+    shard_path = Path(shard_path)
+    parquet_file = pq.ParquetFile(str(shard_path))
+    names = parquet_file.schema_arrow.names
+    manual_column = "payload_json" if payload_mode else "patch"
+    if manual_column not in names:
+        raise _ManualColumnError(f"column {manual_column!r} not present")
+    num_rows = int(parquet_file.metadata.num_rows)
+    other_columns = (
+        ["repo"]
+        if payload_mode
+        else [name for name in ("repo", "problem_statement", "hints_text", "created_at") if name in names]
+    )
+    other_data: dict[str, list] = {}
+    for other_column in other_columns:
+        table = parquet_file.read(columns=[other_column])
+        other_data[other_column] = table.column(other_column).to_pylist()
+        del table
+        release_buffers()
+    del parquet_file
+    repos_other = other_data.get("repo") or []
+    rows: list[tuple] = []
+    if payload_mode:
+        created_raw: list[object] = []
+        malformed_payloads = 0
+        for idx, payload_text in enumerate(_iter_column_values_bounded(shard_path, manual_column)):
+            payload, malformed = _decode_payload_dict_counted(payload_text or "")
+            malformed_payloads += int(malformed)
+            column_repo = repos_other[idx] if idx < len(repos_other) else None
+            created_raw.append(payload.get("created_at"))
+            rows.append(
+                _compact_row_from_payload(
+                    stage_label,
+                    payload,
+                    column_repo,
+                    fallback_repo,
+                    pd.NaT,
+                )
+            )
+            del payload, payload_text
+            if idx % 256 == 255:
+                trim_memory()
+                check_ram_budget(context="Stage 3 task metrics")
+        if malformed_payloads:
+            warnings.warn(
+                f"Found {malformed_payloads} malformed payload_json rows in "
+                f"{shard_path.name}; treated as empty payloads"
+            )
+        created_ts = _parse_created_list(created_raw, len(rows))
+        rows = [row[:-1] + (created_ts[i],) for i, row in enumerate(rows)]
+    else:
+        problems = other_data.get("problem_statement") or [""] * num_rows
+        hints = other_data.get("hints_text") or [""] * num_rows
+        created_ts = _parse_created_list(other_data.get("created_at") or [None] * num_rows, num_rows)
+        for idx, patch_text in enumerate(_iter_column_values_bounded(shard_path, manual_column)):
+            rows.append(
+                _compact_row(
+                    stage_label,
+                    repos_other[idx] if idx < len(repos_other) else fallback_repo,
+                    problems[idx] if idx < len(problems) else "",
+                    hints[idx] if idx < len(hints) else "",
+                    patch_text or "",
+                    created_ts[idx] if idx < len(created_ts) else pd.NaT,
+                )
+            )
+            del patch_text
+            if idx % 256 == 255:
+                trim_memory()
+                check_ram_budget(context="Stage 3 task metrics")
+    if len(rows) != num_rows:
+        raise _ManualColumnError("bounded reader row count mismatch")
+    return rows
+
+
+def _compute_stage3_task_metrics(
+    data_dir: Path, max_ram_mb: int | None = None
+) -> pd.DataFrame:
+    """Stream raw and deduplicated tasks into compact per-row numeric metrics.
+
+    Only the columns needed for the metrics are read, in small streaming
+    batches capped by ``_STREAM_BATCH_SIZE``; raw text and batch objects
+    are discarded immediately after the compact numbers are extracted.
+    Memory is trimmed periodically and the RAM budget re-checked at every
+    shard boundary so peak RSS stays bounded on multi-gigabyte task
+    corpora that must never be loaded whole. The rare shards whose
+    patch/payload column exceeds ``_GIANT_SHARD_BYTES`` uncompressed are
+    decoded with the bounded page-streaming column reader because Arrow
+    materializes whole row groups regardless of streaming batch size.
+    """
+    data_dir = Path(data_dir)
+    cap = configure_memory_cap(max_ram_mb)
+    # Numeric/timestamp accumulation in C arrays: retaining millions of
+    # Python int/Timestamp objects in lists would itself grow the live heap
+    # by hundreds of MB over a full-corpus stream.
+    gathered_stage: list[str] = []
+    gathered_repo: list[str] = []
+    numeric_columns = _STAGE3_METRIC_COLUMNS[2:-1]
+    gathered_numeric: dict[str, object] = {name: _c_array("q") for name in numeric_columns}
+    gathered_created_ns = _c_array("q")
+    _INAT = -9223372036854775808
+    repo_cache: dict[str, str] = {}
+    shard_counter = 0
+
+    def checkpoint() -> None:
+        nonlocal shard_counter
+        shard_counter += 1
+        _stream_budget_checkpoint(shard_counter, cap, "Stage 3 task metrics")
+
+    def extend_gathered(rows) -> None:
+        for row in rows:
+            gathered_stage.append(row[0])
+            repo_value = row[1]
+            gathered_repo.append(repo_cache.setdefault(repo_value, repo_value))
+            for offset, column in enumerate(numeric_columns, start=2):
+                gathered_numeric[column].append(int(row[offset]))
+            stamp = row[-1]
+            gathered_created_ns.append(_INAT if pd.isna(stamp) else int(pd.Timestamp(stamp).value))
+
+    def append_rows(stage_label, repos, problems, hints, patches, created_values) -> None:
+        count = len(repos)
+        if count == 0:
+            return
+        parsed_dates = _parse_created_list(created_values, count)
+        rows = [
+            _compact_row(
+                stage_label,
+                repos[index],
+                problems[index] if index < len(problems) else "",
+                hints[index] if index < len(hints) else "",
+                patches[index] if index < len(patches) else "",
+                parsed_dates[index] if index < len(parsed_dates) else pd.NaT,
+            )
+            for index in range(count)
+        ]
+        extend_gathered(rows)
+        del rows
+
+    def extract_shard_rows(shard, stage_label, fallback_repo, payload_mode, manual_column):
+        total_bytes, _names = _shard_uncompressed_size(shard, {manual_column})
+        if total_bytes > _GIANT_SHARD_BYTES:
+            try:
+                return _extract_compact_rows_bounded(
+                    shard, stage_label, fallback_repo, payload_mode
+                )
+            except Exception as exc:
+                warnings.warn(
+                    "Bounded reader failed on a large shard; retrying with the "
+                    f"standard reader: {exc!r}"
+                )
+        return _extract_compact_rows(shard, stage_label, fallback_repo, payload_mode)
+
+    raw_tasks_dir = data_dir / "step3_output" / "tasks"
+    if not raw_tasks_dir.is_dir():
+        warnings.warn("Raw task data not found; continuing with available stages only")
+    else:
+        for shard in sorted(raw_tasks_dir.glob("*.parquet")):
+            fallback_repo = normalize_repo_stem(shard.name).replace("__", "/")
+            shard_rows = extract_shard_rows(shard, "raw", fallback_repo, False, "patch")
+            extend_gathered(shard_rows)
+            del shard_rows
+            release_buffers()
+            checkpoint()
+        for shard in sorted(raw_tasks_dir.glob("*.jsonl")):
+            records = _read_jsonl_records(shard)
+            fallback_repo = normalize_repo_stem(shard.name).replace("__", "/")
+            for start in range(0, len(records), _STREAM_BATCH_SIZE):
+                chunk = records[start : start + _STREAM_BATCH_SIZE]
+                append_rows(
+                    "raw",
+                    [record.get("repo", fallback_repo) for record in chunk],
+                    [record.get("problem_statement", "") for record in chunk],
+                    [record.get("hints_text", "") for record in chunk],
+                    [record.get("patch", "") for record in chunk],
+                    [record.get("created_at") for record in chunk],
+                )
+            del records
+            checkpoint()
+
+    dedup_tasks_dir = data_dir / "step4_output" / "tasks"
+    if not dedup_tasks_dir.is_dir():
+        warnings.warn("Deduplicated task data not found; continuing with available stages only")
+    else:
+        for shard in sorted(dedup_tasks_dir.rglob("part-*.parquet")):
+            relative = shard.relative_to(data_dir / "step4_output")
+            owner_repo = "/".join(relative.parts[1:-1])
+            fallback_repo = owner_repo or normalize_repo_stem(shard.name).replace("__", "/")
+            payload_mode = "payload_json" in pq.read_schema(str(shard)).names
+            manual_column = "payload_json" if payload_mode else "patch"
+            shard_rows = extract_shard_rows(
+                shard, "deduplicated", fallback_repo, payload_mode, manual_column
+            )
+            extend_gathered(shard_rows)
+            del shard_rows
+            release_buffers()
+            checkpoint()
+
+    if not gathered_stage:
+        return _empty_stage3_task_metrics()
+    frame_data: dict = {"stage": gathered_stage, "repo": gathered_repo}
+    for column in numeric_columns:
+        frame_data[column] = pd.array(gathered_numeric[column], dtype="int64")
+    frame_data["created_at_utc"] = pd.to_datetime(
+        pd.array(gathered_created_ns, dtype="int64"), errors="coerce", utc=True
+    )
+    return pd.DataFrame(frame_data, columns=_STAGE3_METRIC_COLUMNS)
+
+
+def load_or_compute_stage3_task_metrics(
+    data_dir: Path,
+    cache_dir: Path | None = None,
+    force: bool = False,
+    max_ram_mb: int | None = None,
+) -> pd.DataFrame:
+    """Load compact Stage 3/4 task metrics from cache or stream them from disk.
+
+    The cached frame (``stage3_task_metrics.parquet``) holds only numeric
+    and timestamp columns, so the multi-gigabyte raw task corpora are never
+    held in memory. Missing task directories warn and return an empty typed
+    frame so partial data checkouts still work.
+    """
+    data_dir = Path(data_dir)
+
+    def _compute() -> pd.DataFrame:
+        return _compute_stage3_task_metrics(data_dir, max_ram_mb=max_ram_mb)
+
+    if cache_dir is None:
+        return _compute()
+    return load_or_compute_stage(
+        Path(cache_dir) / "stage3_task_metrics.parquet", force=force, compute_fn=_compute
+    )

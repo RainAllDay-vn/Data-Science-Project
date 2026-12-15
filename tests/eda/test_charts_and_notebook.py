@@ -169,15 +169,18 @@ class TestNotebookReadabilityAndExecution(unittest.TestCase):
 
     def test_section_headings_present_and_no_dev_jargon(self):
         text = EDA_PY.read_text(encoding="utf-8")
-        for heading in ("## 1. ", "## 2. ", "## 3. "):
+        for heading in ("## 1. ", "## 2. ", "## 3. ", "## 4. ", "## 5. "):
             self.assertIn(heading, text)
         for banned in (
             "Cell Group",
             "Section 1",
             "Section 2",
             "Section 3",
+            "Section 4",
+            "Section 5",
             "pytest",
             "Task 2",
+            "Task 4",
             "compatibility helpers",
         ):
             self.assertNotIn(banned, text, msg=f"dev jargon leaked into notebook: {banned!r}")
@@ -204,6 +207,8 @@ class TestNotebookReadabilityAndExecution(unittest.TestCase):
             "RAM cap",
             "RSS now",
             ".parquet",
+            ".jsonl",
+            "source: ",
             "source: local parquet shards",
             "/home/",
             "missing_n",
@@ -211,6 +216,19 @@ class TestNotebookReadabilityAndExecution(unittest.TestCase):
             "trimmed_mean_5pct",
             "7661.0",
             "1.4 KiB",
+            "payload_json",
+            "ps_chars",
+            "hints_chars",
+            "created_at",
+            "problem_statement",
+            "hints_text",
+            "lines_added",
+            "lines_deleted",
+            "files_changed",
+            "step1_output",
+            "step2_output",
+            "step3_output",
+            "step4_output",
         )
         notebook_text = EDA_PY.read_text(encoding="utf-8")
         for term in banned:

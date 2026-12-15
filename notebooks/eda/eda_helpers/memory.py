@@ -107,15 +107,15 @@ def get_process_rss_mb() -> float:
         return 0.0
 
 
-def trim_memory() -> int:
-    """Release freed buffers back to the OS; returns ``malloc_trim``'s 1/0.
+def release_buffers() -> int:
+    """Release freed Arrow/malloc buffers to the OS without a GC pass.
 
-    Runs ``gc.collect()``, releases PyArrow's unused pool chunks (when PyArrow
-    is loaded), and asks glibc to trim the malloc heap via
-    ``libc.malloc_trim(0)``. Every step is best-effort: on platforms without
-    glibc the function still collects and returns 0.
+    Streaming loaders call this after every batch: batch objects are acyclic
+    and already freed by refcounting, so returning their heap/Arrow pages
+    straight away bounds RSS between shard checkpoints without paying for a
+    full garbage collection over the growing accumulated frame. Returns
+    ``malloc_trim``'s 1/0; every step is best-effort.
     """
-    gc.collect()
     pyarrow = sys.modules.get("pyarrow")
     if pyarrow is not None:
         try:
@@ -129,6 +129,18 @@ def trim_memory() -> int:
         return int(libc.malloc_trim(0))
     except Exception:
         return 0
+
+
+def trim_memory() -> int:
+    """Release freed buffers back to the OS; returns ``malloc_trim``'s 1/0.
+
+    Runs ``gc.collect()``, releases PyArrow's unused pool chunks (when PyArrow
+    is loaded), and asks glibc to trim the malloc heap via
+    ``libc.malloc_trim(0)``. Every step is best-effort: on platforms without
+    glibc the function still collects and returns 0.
+    """
+    gc.collect()
+    return release_buffers()
 
 
 def configure_memory_cap(max_ram_mb: int | None = None) -> int:
@@ -146,6 +158,19 @@ def configure_memory_cap(max_ram_mb: int | None = None) -> int:
         try:
             pyarrow.set_cpu_count(2)
             pyarrow.set_io_thread_count(2)
+        except Exception:
+            pass
+    libc = _get_libc()
+    if libc is not None:
+        # Keep large transient allocations (patch/problem texts, Arrow batch
+        # buffers) mmap-serviced and readily returnable: glibc otherwise
+        # raises its mmap threshold after the first large frees and retains
+        # fragmented heap arenas, letting RSS drift far past the live set
+        # between trims during long streaming scans.
+        try:
+            libc.mallopt(-3, 65536)  # M_MMAP_THRESHOLD
+            libc.mallopt(-1, 65536)  # M_TRIM_THRESHOLD
+            libc.mallopt(-8, 2)  # M_ARENA_MAX
         except Exception:
             pass
     trim_memory()

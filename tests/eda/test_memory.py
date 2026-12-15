@@ -62,6 +62,46 @@ class TestMemoryCap(unittest.TestCase):
         os.environ["EDA_MAX_RAM_MB"] = "1024"
         self.assertEqual(eda.memory.configure_memory_cap(), 1024)
 
+    def test_release_buffers_returns_trim_result_and_releases_pyarrow_pool(self):
+        import types
+        from unittest import mock
+
+        self.assertIn(eda.memory.release_buffers(), (0, 1))
+
+        released = []
+
+        class _FakePool:
+            def release_unused(self):
+                released.append(True)
+
+        fake_pyarrow = types.SimpleNamespace(default_memory_pool=_FakePool)
+        fake_libc = types.SimpleNamespace(malloc_trim=lambda _pad: 1)
+        with mock.patch.dict(sys.modules, {"pyarrow": fake_pyarrow}):
+            with mock.patch.object(eda.memory, "_get_libc", return_value=fake_libc):
+                self.assertEqual(eda.memory.release_buffers(), 1)
+        self.assertEqual(released, [True])
+
+        with mock.patch.dict(sys.modules, {"pyarrow": fake_pyarrow}):
+            with mock.patch.object(eda.memory, "_get_libc", return_value=None):
+                self.assertEqual(eda.memory.release_buffers(), 0)
+        self.assertEqual(released, [True, True])
+
+    def test_release_buffers_swallows_pool_and_libc_errors(self):
+        import types
+        from unittest import mock
+
+        def _boom(*_args, **_kwargs):
+            raise RuntimeError("boom")
+
+        class _BadPool:
+            release_unused = staticmethod(_boom)
+
+        fake_pyarrow = types.SimpleNamespace(default_memory_pool=_BadPool)
+        fake_libc = types.SimpleNamespace(malloc_trim=_boom)
+        with mock.patch.dict(sys.modules, {"pyarrow": fake_pyarrow}):
+            with mock.patch.object(eda.memory, "_get_libc", return_value=fake_libc):
+                self.assertEqual(eda.memory.release_buffers(), 0)
+
     def test_check_ram_budget_raises_when_cap_below_live_rss(self):
         rss = eda.memory.get_process_rss_mb()
         with self.assertRaises(eda.memory.MemoryBudgetExceeded):

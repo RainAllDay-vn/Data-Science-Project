@@ -132,3 +132,92 @@ zizmor                           0                       0  Zero mined pairs to 
 ![cell 15 output](eda_assets/cell_15_1.png)
 
 ![cell 15 output](eda_assets/cell_15_2.png)
+
+## Cell 19 (`4a5b6c7d`, In [12])
+
+```text
+                                                 Value
+Measure                                               
+Total PyPI Packages                             11,000
+Valid GitHub Links                       9,512 (86.5%)
+Missing Links                                    1,454
+Non-GitHub Links                                    28
+Unparseable Links                                    6
+Distinct Repositories                            7,766
+Shared Repositories (Multiple Packages)            282
+Median Stars — Retained                            351
+Median Stars — Dropped                             746
+Median Rank — Retained                         5,395.5
+Median Rank — Dropped                          6,052.5
+```
+
+## Cell 20 (`5a6b7c8d`, In [13])
+
+```text
+                               Packages Sharing Repository  \
+Repository                                                   
+youtype/mypy_boto3_builder                             398   
+Azure/azure-sdk-for-python                             169   
+ronaldoussoren/pyobjc                                  144   
+python/typeshed                                        133   
+googleapis/google-cloud-python                         113   
+
+                                                                                         Sample Packages  
+Repository                                                                                                
+youtype/mypy_boto3_builder                        mypy-boto3-s3, boto3-stubs, mypy-boto3-sqs (+395 more)  
+Azure/azure-sdk-for-python                    azure-core, azure-identity, azure-storage-blob (+166 more)  
+ronaldoussoren/pyobjc           pyobjc-core, pyobjc-framework-cocoa, pyobjc-framework-quartz (+141 more)  
+python/typeshed                                 types-requests, types-pyyaml, types-protobuf (+130 more)  
+googleapis/google-cloud-python        googleapis-common-protos, google-auth, google-api-core (+110 more)
+```
+
+## Cell 21 (`6a7b8c9d`, In [14])
+
+```text
+                                   Repositories Share of Discovered
+Coverage Check                                                     
+Discovered Repositories                   7,766              100.0%
+Missing from Task Scraping                   74                1.0%
+Missing from Pull-Request Scraping           71                0.9%
+```
+
+## Cell 22 (`7a8b9c0d`, In [15])
+
+![cell 22 output](eda_assets/cell_22_0.png)
+
+![cell 22 output](eda_assets/cell_22_1.png)
+
+## Cell 26 (`5a6b7c9d`, In [17])
+
+```text
+                                           Raw Tasks Deduplicated Tasks
+Measure                                                                
+Tasks Analysed                               396,124            260,639
+Problem Statement — Median Words                 126                131
+Problem Statement — Median Characters          1,012              1,061
+Hints — Median Words                               0                  7
+Hints — Median Characters                          0                 44
+Short Problem Statements (< 50 Characters)      1.4%               1.3%
+Short Hints (< 50 Characters)                  55.7%              50.4%
+Files Changed — Median                             2                  2
+Diff Hunks — Median                                4                  4
+Lines Added — Median                              20                 20
+Lines Deleted — Median                             5                  5
+```
+
+## Cell 27 (`6b7c8d9e`, In [18])
+
+```text
+                                Value
+Measure                              
+Earliest Task Creation     2011-01-14
+Latest Task Creation       2026-11-06
+Time Span                  5,775 days
+Time Span (Approx. Years)  15.8 years
+```
+
+## Cell 28 (`7b8c9d0e`, In [19])
+
+![cell 28 output](eda_assets/cell_28_0.png)
+
+![cell 28 output](eda_assets/cell_28_1.png)
