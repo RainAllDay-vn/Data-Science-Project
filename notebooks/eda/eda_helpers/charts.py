@@ -50,7 +50,11 @@ def apply_eda_theme() -> None:
 
 def set_insight_title(ax, title: str, source: str) -> None:
     """Left-aligned insight title plus a small grey source/methods line."""
-    ax.set_title(title, loc="left", fontsize=13, fontweight="bold", pad=14)
+    # The subtitle sits at axes fraction 1.02 (a few points above the axes
+    # plus its own ~12pt height), so the title pad must clear that span with
+    # room to spare: pad=28 leaves a positive title/subtitle bbox gap on the
+    # Stage 1 figure sizes (pad=14 overlapped the subtitle).
+    ax.set_title(title, loc="left", fontsize=13, fontweight="bold", pad=28)
     if source:
         ax.text(
             0.0,
@@ -93,8 +97,8 @@ def format_compact_number(value) -> str:
 
 
 def chart_source_line(n_repos: int) -> str:
-    """Shared source line for Stage 1 charts: local shard provenance only."""
-    return f"source: local parquet shards (step5/6/7) | N = {n_repos:,} repos | filter: none"
+    """Shared source line for Stage 1 charts: local corpus provenance only."""
+    return f"Local corpus | N = {n_repos:,} repositories"
 
 
 def make_stage1_charts(funnel_df: pd.DataFrame, summary: dict, out_dir: Path) -> list[Path]:
@@ -103,6 +107,7 @@ def make_stage1_charts(funnel_df: pd.DataFrame, summary: dict, out_dir: Path) ->
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib.ticker import FuncFormatter
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -111,7 +116,6 @@ def make_stage1_charts(funnel_df: pd.DataFrame, summary: dict, out_dir: Path) ->
     funnel_df = pd.DataFrame(funnel_df)
     summary = summary or {}
     n_repos = int(len(funnel_df))
-    source = chart_source_line(n_repos)
 
     step5 = summary.get("step5", {})
     step6 = summary.get("step6", {})
@@ -127,7 +131,7 @@ def make_stage1_charts(funnel_df: pd.DataFrame, summary: dict, out_dir: Path) ->
         int(step6.get("total_distinct_instances", 0) or 0),
         int(step7.get("total_distinct_instances", 0) or 0),
     ]
-    shard_counts = [
+    repo_counts = [
         int(step5.get("shards", 0) or 0),
         int(step6.get("shards", 0) or 0),
         int(step7.get("shards", 0) or 0),
@@ -142,23 +146,30 @@ def make_stage1_charts(funnel_df: pd.DataFrame, summary: dict, out_dir: Path) ->
 
     paths: list[Path] = []
 
-    stage_labels = ["step5 mined", "step6 expanded", "step7 filtered"]
-    fig, ax = plt.subplots(figsize=(8.5, 5.2))
+    stage_labels = ["Pair Mining\n(Step 5)", "Instance Expansion\n(Step 6)", "Quality Filtering\n(Step 7)"]
+    fig, ax = plt.subplots(figsize=(8.8, 5.2))
     x = np.arange(3)
     width = 0.38
-    bars_pairs = ax.bar(x - width / 2, pair_totals, width, label="pairs", color=COLORBLIND_PALETTE[0])
+    bars_pairs = ax.bar(
+        x - width / 2, pair_totals, width, label="Pairs", color=COLORBLIND_PALETTE[0]
+    )
     bars_inst = ax.bar(
-        x + width / 2, inst_totals, width, label="distinct instances", color=COLORBLIND_PALETTE[1]
+        x + width / 2,
+        inst_totals,
+        width,
+        label="Distinct instances",
+        color=COLORBLIND_PALETTE[1],
     )
     ax.set_xticks(x)
     ax.set_xticklabels(
         [
-            f"{label}\n{shards:,} shards\n{active:,} with pairs"
-            for label, shards, active in zip(stage_labels, shard_counts, active_counts)
+            f"{label}\n{repos:,} repos | {active:,} active"
+            for label, repos, active in zip(stage_labels, repo_counts, active_counts)
         ],
         fontsize=9,
     )
     ax.set_ylim(bottom=0)
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: format_compact_number(v)))
     for bars in (bars_pairs, bars_inst):
         for rect in bars:
             height = rect.get_height()
@@ -168,58 +179,88 @@ def make_stage1_charts(funnel_df: pd.DataFrame, summary: dict, out_dir: Path) ->
                 format_compact_number(height),
                 ha="center",
                 va="bottom",
-                fontsize=8,
+                fontsize=9,
             )
     ax.legend(frameon=False, loc="upper right")
     set_insight_title(
         ax,
-        "1a — Corpus funnel: pairs & distinct instances per stage",
-        source + f" | step6 -> step7 retention: {pair_retention}% pairs, {inst_retention}% instances",
+        "1a — Corpus Funnel: Pairs & Distinct Instances",
+        f"Filtering retains {pair_retention}% of pairs and {inst_retention}% of distinct instances (N = {n_repos:,} repos)",
     )
-    ax.set_ylabel("count")
+    ax.set_ylabel("Count")
     path_1a = out_dir / "stage1_1a_funnel.png"
     fig.savefig(path_1a, bbox_inches="tight")
     plt.close(fig)
     paths.append(path_1a)
 
     tier_order = ["zero", "small", "medium", "large", "heavy"]
+    tier_display = ["Zero\n(0)", "Small\n(1-5)", "Medium\n(6-30)", "Large\n(31-100)", "Heavy\n(>100)"]
     tier_counts = (
         funnel_df["repo_tier"].value_counts() if "repo_tier" in funnel_df.columns else pd.Series(dtype=float)
     )
     tier_values = [int(tier_counts.get(tier, 0)) for tier in tier_order]
-    fig, ax = plt.subplots(figsize=(8, 5))
-    ax.bar([TIER_LABELS[tier] for tier in tier_order], tier_values, color=COLORBLIND_PALETTE[0])
+    zero_pct = (100.0 * tier_values[0] / n_repos) if n_repos else 0.0
+    heavy_pct = (100.0 * tier_values[-1] / n_repos) if n_repos else 0.0
+    fig, ax = plt.subplots(figsize=(8.2, 5.0))
+    ax.bar(tier_display, tier_values, color=COLORBLIND_PALETTE[0])
     ax.set_ylim(bottom=0)
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{int(v):,}"))
     for idx, count in enumerate(tier_values):
-        ax.text(idx, count, str(count), ha="center", va="bottom")
-    set_insight_title(ax, "1b — Repository size tiers (step6 pairs per repo)", source)
-    ax.set_ylabel("repos")
+        ax.text(idx, count, f"{count:,}", ha="center", va="bottom", fontsize=9)
+    set_insight_title(
+        ax,
+        "1b — Repository Size Tiers (Expanded Pairs per Repo)",
+        f"{zero_pct:.1f}% of repos hold zero pairs while {heavy_pct:.1f}% hold >100 pairs (N = {n_repos:,} repos)",
+    )
+    ax.set_ylabel("Repositories")
     path_1b = out_dir / "stage1_1b_repo_tiers.png"
     fig.savefig(path_1b, bbox_inches="tight")
     plt.close(fig)
     paths.append(path_1b)
 
-    pair_cols = [("step5_pairs", "step5"), ("step6_pairs", "step6"), ("step7_pairs", "step7")]
+    pair_cols = [
+        ("step5_pairs", "Pair Mining (Step 5)"),
+        ("step6_pairs", "Instance Expansion (Step 6)"),
+        ("step7_pairs", "Quality Filtering (Step 7)"),
+    ]
     ginis = []
     for col, _ in pair_cols:
         values = (
             pd.to_numeric(funnel_df[col], errors="coerce").dropna() if col in funnel_df.columns else pd.Series(dtype=float)
         )
         ginis.append(compute_gini(values))
-    skew_source = (
-        f"source: local parquet shards (step5/6/7) | N = {n_repos:,} repos | "
-        + " | ".join(f"Gini({label} pairs) = {gini:.3f}" for (_, label), gini in zip(pair_cols, ginis))
-    )
-    fig, axes = plt.subplots(1, 3, figsize=(12, 4))
-    for ax, (col, label), gini in zip(axes, pair_cols, ginis):
+    fig, axes = plt.subplots(1, 3, figsize=(12.2, 4.4), sharey=True)
+    for ax, (col, title), gini in zip(axes, pair_cols, ginis):
         values = (
             pd.to_numeric(funnel_df[col], errors="coerce").dropna() if col in funnel_df.columns else pd.Series(dtype=float)
         )
         if values.size:
             ax.hist(np.log1p(values.to_numpy(dtype=float)), bins=30, color=COLORBLIND_PALETTE[0])
-        ax.set_xlabel(f"log1p({label} pairs / repo) | Gini = {gini:.3f}")
-    axes[0].set_ylabel("repos")
-    set_insight_title(axes[0], "1c — Per-repository pair-count skew", skew_source)
+        ax.set_title(title, fontsize=10.5, pad=6)
+        ax.set_xlabel(f"ln(1 + pairs per repo)  |  Gini = {gini:.3f}")
+    axes[0].set_ylabel("Repositories")
+    axes[0].yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{int(v):,}"))
+    fig.suptitle(
+        "1c — Per-Repository Pair-Count Skew Across Stages",
+        x=0.04,
+        y=0.98,
+        ha="left",
+        fontsize=13,
+        fontweight="bold",
+    )
+    fig.text(
+        0.04,
+        0.895,
+        f"Extreme concentration persists after filtering (Gini = {min(ginis):.2f}–{max(ginis):.2f} across N = {n_repos:,} repos)",
+        fontsize=9,
+        color="#555555",
+        ha="left",
+    )
+    # Tighten the header: raising the layout rect top (0.87 -> 0.96) lifts the
+    # three subplot titles to just below the subtitle instead of leaving an
+    # oversized whitespace band between the subtitle and the panels, while the
+    # suptitle/subtitle/panel-title bbox gaps all stay positive.
+    fig.tight_layout(rect=[0, 0, 1, 0.96])
     path_1c = out_dir / "stage1_1c_repo_skew.png"
     fig.savefig(path_1c, bbox_inches="tight")
     plt.close(fig)

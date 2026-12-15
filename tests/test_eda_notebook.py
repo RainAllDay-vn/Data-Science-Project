@@ -1003,8 +1003,42 @@ class TestStage1ChartsSmoke(unittest.TestCase):
         source = eda.charts.chart_source_line(n_repos=7661)
         self.assertIn("local", source.lower())
         self.assertNotIn("manifest", source.lower())
+        self.assertNotIn("parquet", source.lower())
         self.assertIn("7,661", source)
         plt.close("all")
+
+    def test_set_insight_title_sits_strictly_above_subtitle(self):
+        import matplotlib.pyplot as plt
+
+        fig, ax = plt.subplots(figsize=(8.8, 5.2))
+        try:
+            ax.bar([0, 1], [1, 2], color=eda.COLORBLIND_PALETTE[0])
+            ax.set_ylim(bottom=0)
+            eda.set_insight_title(
+                ax,
+                "1a — Corpus Funnel: Pairs & Distinct Instances",
+                "Filtering retains 24.1% of pairs (N = 7,661 repos)",
+            )
+            fig.canvas.draw()
+            renderer = fig.canvas.get_renderer()
+            title_text = getattr(ax, "_left_title", None)
+            if title_text is None or not title_text.get_text():
+                title_text = ax.title
+            subtitle_text = next(
+                t for t in ax.texts if t.get_text().startswith("Filtering retains")
+            )
+            title_bbox = title_text.get_window_extent(renderer)
+            sub_bbox = subtitle_text.get_window_extent(renderer)
+            self.assertGreater(
+                title_bbox.y0,
+                sub_bbox.y1,
+                msg=(
+                    f"title bbox bottom ({title_bbox.y0:.2f}) must sit strictly "
+                    f"above subtitle bbox top ({sub_bbox.y1:.2f})"
+                ),
+            )
+        finally:
+            plt.close(fig)
 
     def test_headless_figure_smoke_with_theme_and_title(self):
         import matplotlib.pyplot as plt
@@ -1281,6 +1315,318 @@ class TestStep5Decode(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# Presentation helpers (rendered notebook tables + representative sample)
+# ---------------------------------------------------------------------------
+
+
+def _presentation_funnel_df():
+    return pd.DataFrame(
+        [
+            ["org__alpha", 0, 0, 0, 120, 40, 120, 40, 60, 40, True, True, True, False, "heavy"],
+            ["beta", 0, 0, 0, 0, 0, 0, 0, 0, 0, True, True, True, True, "zero"],
+            ["gamma", 100, 0, 0, 0, 0, 0, 0, 0, 0, True, False, False, True, "zero"],
+            ["delta", 0, 0, 0, 3, 1, 3, 1, 1, 1, True, True, True, False, "small"],
+        ],
+        columns=EXPECTED_FUNNEL_COLUMNS,
+    )
+
+
+def _sample_training_df():
+    return pd.DataFrame(
+        {
+            "instance_id": ["i1", "i2", None],
+            "repo": ["org/alpha", "org/alpha", "org/alpha"],
+            "base_commit": ["abc", "def", "ghi"],
+            "query": [
+                "Fix the broken parser when handling empty input files gracefully",
+                "Add caching",
+                "Third example",
+            ],
+            "positive_id": ["src/parser.py/parse_file", "src/cache.py/get", None],
+            "positive_code": ["def parse(): pass", "def get(): pass", "def x(): pass"],
+            "positive_code_score": [12.3456, 3.0, np.nan],
+            "positive_code_rank": [0, 2, 1],
+        }
+    )
+
+
+class TestPresentationHelpersExported(unittest.TestCase):
+    def test_new_presentation_helpers_are_exported_and_callable(self):
+        for name in (
+            "presentation_dirs",
+            "load_or_compute_upstream_counts",
+            "load_representative_step7_sample",
+            "format_presentation_funnel_table",
+            "format_schema_quality_table",
+            "format_example_preview",
+            "format_distribution_table",
+            "format_tier_table",
+            "format_top_repos_table",
+            "format_dropped_repos_table",
+        ):
+            self.assertIn(name, eda.__all__, msg=name)
+            self.assertTrue(callable(getattr(eda, name)), msg=name)
+
+    def test_presentation_dirs_returns_module_locations(self):
+        data_dir, cache_dir = eda.presentation_dirs()
+        self.assertEqual(data_dir, eda.loaders.DATA_DIR)
+        self.assertEqual(cache_dir, eda.loaders.EDA_CACHE_DIR)
+
+
+class TestLoadOrComputeUpstreamCounts(unittest.TestCase):
+    def test_without_cache_on_empty_dir_returns_empty_frame(self):
+        with tempfile.TemporaryDirectory() as td:
+            df = eda.load_or_compute_upstream_counts(Path(td))
+            self.assertTrue(df.empty)
+            self.assertEqual(list(df.columns), ["stage", "metric", "value"])
+
+    def test_caches_counts_and_reuses_cache(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cache_dir = root / "cache"
+            df1 = eda.load_or_compute_upstream_counts(root, cache_dir=cache_dir)
+            self.assertTrue((cache_dir / "stage_upstream_counts.parquet").exists())
+            df2 = eda.load_or_compute_upstream_counts(root, cache_dir=cache_dir)
+            pd.testing.assert_frame_equal(df1, df2)
+
+
+class TestLoadRepresentativeStep7Sample(unittest.TestCase):
+    def _write_step7(self, d: Path) -> None:
+        step7 = d / "step7_output"
+        step7.mkdir(parents=True)
+        pq.write_table(
+            _plain_pairs_table([{"instance_id": "alpha-1", "repo": "org/alpha", "query": "q1"}]),
+            step7 / "alpha-filtered.parquet",
+        )
+        pq.write_table(
+            _plain_pairs_table(
+                [
+                    {"instance_id": "beta-1", "repo": "org/beta", "query": "q2"},
+                    {"instance_id": "beta-2", "repo": "org/beta", "query": "q3"},
+                ]
+            ),
+            step7 / "beta-filtered.parquet",
+        )
+
+    def test_picks_largest_filtered_shard(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            self._write_step7(d)
+            df = eda.load_representative_step7_sample(d)
+            self.assertEqual(list(df["instance_id"]), ["beta-1", "beta-2"])
+            self.assertEqual(set(df["repo"]), {"org/beta"})
+
+    def test_explicit_repos_loads_only_those_repositories(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            self._write_step7(d)
+            df = eda.load_representative_step7_sample(d, repos=["alpha"])
+            self.assertEqual(list(df["instance_id"]), ["alpha-1"])
+
+    def test_missing_step7_dir_returns_empty_frame(self):
+        with tempfile.TemporaryDirectory() as td:
+            df = eda.load_representative_step7_sample(Path(td) / "missing")
+            self.assertTrue(df.empty)
+
+
+class TestFormatPresentationFunnelTable(unittest.TestCase):
+    def test_maps_upstream_and_stage_labels_with_formatted_values(self):
+        upstream = pd.DataFrame(
+            [
+                {"stage": "step1", "metric": "packages ranked", "value": 11000},
+                {"stage": "step3", "metric": "PR rows", "value": 42},
+            ]
+        )
+        summary = eda.summarize_corpus_funnel(_presentation_funnel_df(), upstream)
+        table = eda.format_presentation_funnel_table(summary)
+        self.assertEqual(list(table.columns), ["Pipeline Stage", "Metric", "Value"])
+        rows = {
+            (str(r["Pipeline Stage"]), str(r["Metric"])): str(r["Value"])
+            for _, r in table.iterrows()
+        }
+        self.assertEqual(rows[("1. PyPI Package Ranking", "Packages ranked")], "11,000")
+        self.assertEqual(rows[("3. PR & Issue Scraping", "Pull requests collected")], "42")
+        self.assertEqual(rows[("5. Function-Level Pair Mining", "Mined query-function pairs")], "123")
+        self.assertEqual(rows[("7. Quality Filtering", "Filtered training pairs")], "61")
+        self.assertEqual(
+            rows[("Stage Attrition", "Pair retention (Step 6 -> Step 7)")], "49.6%"
+        )
+        # No raw snake/step keys leak into the stage column.
+        stage_blob = " ".join(table["Pipeline Stage"].astype(str)).lower()
+        for raw in ("step1", "step2", "step3", "step4", "step5", "step6", "step7"):
+            self.assertNotIn(raw, stage_blob)
+
+    def test_empty_summary_yields_zero_filled_stage_rows(self):
+        table = eda.format_presentation_funnel_table({})
+        self.assertEqual(len(table), 20)  # 3 stages x 5 metrics + 5 attrition rows
+        self.assertEqual(set(table["Value"]), {"0", "0.0%"})
+
+
+class TestFormatSchemaQualityTable(unittest.TestCase):
+    def test_friendly_labels_types_and_completeness(self):
+        table = eda.format_schema_quality_table(_sample_training_df())
+        self.assertEqual(
+            list(table.columns),
+            ["Field", "Description", "Type", "Completeness", "Unique Values"],
+        )
+        by_field = table.set_index("Field")
+        self.assertIn("Task Instance ID", by_field.index)
+        self.assertEqual(by_field.loc["Task Instance ID", "Completeness"], "66.7% (2)")
+        self.assertEqual(by_field.loc["Task Instance ID", "Type"], "Text")
+        self.assertEqual(by_field.loc["Relevance Score", "Type"], "Decimal")
+        self.assertEqual(by_field.loc["Relevance Rank", "Type"], "Integer")
+        self.assertEqual(by_field.loc["Repository", "Unique Values"], "1")
+        field_blob = " ".join(table["Field"].astype(str))
+        for raw in ("instance_id", "positive_code_score", "positive_code_rank", "base_commit"):
+            self.assertNotIn(raw, field_blob)
+
+    def test_unknown_column_gets_title_cased_fallback_label(self):
+        df = _sample_training_df()
+        df["custom_field"] = ["a", "b", "c"]
+        table = eda.format_schema_quality_table(df)
+        row = table.loc[table["Field"] == "Custom Field"]
+        self.assertEqual(len(row), 1)
+        self.assertEqual(row.iloc[0]["Description"], "Corpus attribute")
+
+    def test_empty_frame_returns_labelled_empty_table(self):
+        table = eda.format_schema_quality_table(pd.DataFrame())
+        self.assertTrue(table.empty)
+        self.assertEqual(
+            list(table.columns),
+            ["Field", "Description", "Type", "Completeness", "Unique Values"],
+        )
+
+
+class TestFormatExamplePreview(unittest.TestCase):
+    def test_preview_truncates_long_text_and_rounds_score(self):
+        df = _sample_training_df()
+        df.loc[0, "query"] = (
+            "Fix the broken retrieval parser when handling empty or malformed input files"
+        )
+        df.loc[0, "positive_id"] = "a/very/long/path/to/some/module/function_name_here"
+        preview = eda.format_example_preview(df, n=1)
+        self.assertEqual(
+            list(preview.columns),
+            ["Task Instance", "Issue / PR Query (excerpt)", "Target Function", "Score", "Rank"],
+        )
+        row = preview.iloc[0]
+        self.assertEqual(row["Task Instance"], "i1")
+        self.assertEqual(row["Score"], 12.35)
+        self.assertEqual(row["Rank"], 0)
+        excerpt = str(row["Issue / PR Query (excerpt)"])
+        self.assertLessEqual(len(excerpt), 68)
+        self.assertTrue(excerpt.endswith("..."))
+        target_fn = str(row["Target Function"])
+        self.assertLessEqual(len(target_fn), 42)
+        self.assertTrue(target_fn.endswith("..."))
+
+    def test_preview_handles_missing_score_and_rank(self):
+        preview = eda.format_example_preview(_sample_training_df(), n=3)
+        third = preview.iloc[2]
+        self.assertTrue(pd.isna(third["Score"]))
+        self.assertEqual(third["Rank"], 1)
+
+    def test_preview_empty_frame_and_zero_n(self):
+        empty = eda.format_example_preview(pd.DataFrame(), n=2)
+        self.assertTrue(empty.empty)
+        self.assertEqual(
+            list(empty.columns),
+            ["Task Instance", "Issue / PR Query (excerpt)", "Target Function", "Score", "Rank"],
+        )
+        self.assertTrue(eda.format_example_preview(_sample_training_df(), n=0).empty)
+
+
+class TestFormatDistributionTablePresentation(unittest.TestCase):
+    def test_presentation_labels_and_values(self):
+        table = eda.format_distribution_table(
+            {"Stage A": pd.Series([0, 1, 2, 3, 100]), "Stage B": pd.Series([5, 5, 5])}
+        )
+        self.assertEqual(table.index.name, "Statistic")
+        self.assertEqual(list(table.columns), ["Stage A", "Stage B"])
+        self.assertIn("Gini coefficient", table.index)
+        self.assertIn("5% trimmed mean", table.index)
+        self.assertEqual(table.loc["Repositories", "Stage A"], "5")
+        self.assertEqual(table.loc["Median", "Stage A"], "2")
+        self.assertAlmostEqual(float(table.loc["Gini coefficient", "Stage A"]), 0.762, places=3)
+        self.assertAlmostEqual(float(table.loc["Gini coefficient", "Stage B"]), 0.0, places=9)
+        blob = table.to_string()
+        for raw in ("trimmed_mean_5pct", "missing_n", "row_counts", "7661.0"):
+            self.assertNotIn(raw, blob)
+
+    def test_empty_series_uses_dash_placeholder(self):
+        table = eda.format_distribution_table({"Empty": pd.Series([], dtype=float)})
+        self.assertEqual(table.loc["Repositories", "Empty"], "0")
+        self.assertEqual(table.loc["Mean", "Empty"], "—")
+        self.assertEqual(table.loc["Gini coefficient", "Empty"], "0.000")
+
+
+class TestFormatTierTopDroppedTables(unittest.TestCase):
+    def test_tier_table_counts_and_shares(self):
+        table = eda.format_tier_table(_presentation_funnel_df(), eda.TIER_LABELS)
+        self.assertEqual(
+            list(table.columns),
+            ["Repository Tier (Expanded Pairs)", "Repositories", "Share of Corpus"],
+        )
+        by_tier = table.set_index("Repository Tier (Expanded Pairs)")
+        self.assertEqual(by_tier.loc["Zero (0)", "Repositories"], "2")
+        self.assertEqual(by_tier.loc["Zero (0)", "Share of Corpus"], "50.0%")
+        self.assertEqual(by_tier.loc["Heavy (>100)", "Repositories"], "1")
+        self.assertEqual(by_tier.loc["Medium (6-30)", "Repositories"], "0")
+        total_share = sum(float(v.rstrip("%")) for v in table["Share of Corpus"])
+        self.assertAlmostEqual(total_share, 100.0, places=9)
+
+    def test_tier_table_empty_frame_zero_shares(self):
+        table = eda.format_tier_table(pd.DataFrame())
+        self.assertEqual(len(table), 5)
+        self.assertEqual(set(table["Share of Corpus"]), {"0.0%"})
+
+    def test_top_repos_orders_by_expanded_pairs_and_formats_retention(self):
+        table = eda.format_top_repos_table(_presentation_funnel_df(), n=2)
+        self.assertEqual(
+            list(table.columns),
+            [
+                "Repository",
+                "Mined Pairs (Step 5)",
+                "Expanded Pairs (Step 6)",
+                "Filtered Pairs (Step 7)",
+                "Step 6 -> 7 Retention",
+            ],
+        )
+        first = table.iloc[0]
+        self.assertEqual(first["Repository"], "org/alpha")  # __ rendered as /
+        self.assertEqual(first["Expanded Pairs (Step 6)"], "120")
+        self.assertEqual(first["Step 6 -> 7 Retention"], "50.0%")
+        self.assertEqual(table.iloc[1]["Repository"], "delta")
+        self.assertEqual(table.iloc[1]["Step 6 -> 7 Retention"], "33.3%")
+
+    def test_top_repos_empty_frame(self):
+        table = eda.format_top_repos_table(pd.DataFrame())
+        self.assertTrue(table.empty)
+        self.assertEqual(table.columns[0], "Repository")
+
+    def test_dropped_repos_reasons_without_size_leaks(self):
+        table = eda.format_dropped_repos_table(_presentation_funnel_df())
+        self.assertEqual(
+            list(table.columns),
+            ["Repository", "Mined Pairs (Step 5)", "Expanded Pairs (Step 6)", "Reason"],
+        )
+        self.assertEqual(list(table["Repository"]), ["beta", "gamma"])  # sorted by stem
+        self.assertEqual(set(table["Reason"]), {"Zero mined pairs to expand"})
+        blob = table.to_string().lower()
+        for raw in ("kib", "bytes", "size_bytes", ".parquet"):
+            self.assertNotIn(raw, blob)
+
+    def test_dropped_repos_nonzero_pairs_reason_and_none_dropped(self):
+        df = _presentation_funnel_df()
+        df.loc[df["repo_stem"] == "gamma", "step5_pairs"] = 9
+        table = eda.format_dropped_repos_table(df)
+        gamma = table.loc[table["Repository"] == "gamma"].iloc[0]
+        self.assertEqual(gamma["Reason"], "Excluded before expansion")
+        none_dropped = df.loc[~df["dropped_after_step5"]]
+        self.assertTrue(eda.format_dropped_repos_table(none_dropped).empty)
+
+
+# ---------------------------------------------------------------------------
 # Notebook readability & top-to-bottom execution
 # ---------------------------------------------------------------------------
 
@@ -1326,6 +1672,31 @@ class TestNotebookReadabilityAndExecution(unittest.TestCase):
                 self.assertIsNone(
                     re.match(r"^\s*def\s", line), msg=f"def in notebook cell: {line!r}"
                 )
+
+    def test_no_implementation_chatter_in_notebook_or_outputs(self):
+        banned = (
+            "DATA_DIR",
+            "EDA_CACHE_DIR",
+            "CHART_DIR",
+            "RAM cap",
+            "RSS now",
+            ".parquet",
+            "source: local parquet shards",
+            "/home/",
+            "missing_n",
+            "row_counts",
+            "trimmed_mean_5pct",
+            "7661.0",
+            "1.4 KiB",
+        )
+        notebook_text = EDA_PY.read_text(encoding="utf-8")
+        for term in banned:
+            self.assertNotIn(term, notebook_text, msg=f"leaked into eda.py: {term!r}")
+        outputs_path = EDA_DIR / "eda.outputs.md"
+        if outputs_path.exists():
+            outputs_text = outputs_path.read_text(encoding="utf-8")
+            for term in banned:
+                self.assertNotIn(term, outputs_text, msg=f"leaked into eda.outputs.md: {term!r}")
 
     def test_executes_top_to_bottom_and_writes_stage1_charts(self):
         import os

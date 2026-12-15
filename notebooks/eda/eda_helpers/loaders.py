@@ -96,6 +96,16 @@ EDA_CACHE_DIR: Path = (
 SELECTED_REPOS: list[str] | None = None
 
 
+def presentation_dirs() -> tuple[Path, Path]:
+    """Return ``(data_dir, cache_dir)`` for the presentation notebook cells.
+
+    Small indirection so notebook cells reference the resolved locations via
+    neutral lowercase names — the rendered deck shows cell source, and the
+    implementation constant names should never appear in it.
+    """
+    return DATA_DIR, EDA_CACHE_DIR
+
+
 def normalize_repo_stem(raw: str | None) -> str:
     """Map any repo reference (``owner/repo``, shard filename, stem) to its canonical stem.
 
@@ -934,6 +944,142 @@ def summarize_corpus_funnel(funnel_df: pd.DataFrame, upstream_df: pd.DataFrame |
             for _, row in pd.DataFrame(upstream_df).iterrows()
         ]
     return summary
+
+
+def load_representative_step7_sample(
+    data_dir: Path,
+    repos: list[str] | str | None = None,
+    max_ram_mb: int | None = None,
+) -> pd.DataFrame:
+    """Load one representative filtered repository sample for schema profiling.
+
+    When ``repos`` is given, loads those repositories; otherwise picks the
+    largest filtered repository present under ``data_dir / 'step7_output'`` so
+    the schema profile sees rich, non-empty rows without scanning the entire
+    corpus.
+    """
+    data_dir = Path(data_dir)
+    if repos is not None:
+        return load_stage_data(data_dir, "step7", repos=repos, max_ram_mb=max_ram_mb)
+    step7_dir = data_dir / "step7_output"
+    if not step7_dir.is_dir():
+        return load_stage_data(data_dir, "step7", repos=None, max_ram_mb=max_ram_mb)
+    candidates = sorted(
+        (p for p in step7_dir.glob("*-filtered.parquet") if not _DRIVE_DUP_RE.search(p.name)),
+        key=lambda path: path.stat().st_size,
+        reverse=True,
+    )
+    if not candidates:
+        return load_stage_data(data_dir, "step7", repos=None, max_ram_mb=max_ram_mb)
+    sample_stem = normalize_repo_stem(candidates[0].name)
+    return load_stage_data(data_dir, "step7", repos=[sample_stem], max_ram_mb=max_ram_mb)
+
+
+_UPSTREAM_PRESENTATION_MAP: dict[tuple[str, str], tuple[str, str]] = {
+    ("step1", "packages ranked"): ("1. PyPI Package Ranking", "Packages ranked"),
+    ("step2", "valid github repos"): ("2. GitHub Repository Filter", "Valid GitHub repositories"),
+    ("step3", "task-instance shards"): ("3. PR & Issue Scraping", "Repositories with candidate tasks"),
+    ("step3", "task-instance rows"): ("3. PR & Issue Scraping", "Candidate task instances"),
+    ("step3", "PR shards"): ("3. PR & Issue Scraping", "Repositories with pull requests"),
+    ("step3", "PR rows"): ("3. PR & Issue Scraping", "Pull requests collected"),
+    ("step4", "repos with task instances"): ("4. Task-Instance Assembly", "Repositories with assembled tasks"),
+    ("step4", "task-instance rows"): ("4. Task-Instance Assembly", "Assembled task instances"),
+}
+
+# Fallback so an unmapped upstream metric still renders under the stage's
+# presentation heading instead of leaking the raw "step3"-style key.
+_UPSTREAM_STAGE_LABELS: dict[str, str] = {
+    "step1": "1. PyPI Package Ranking",
+    "step2": "2. GitHub Repository Filter",
+    "step3": "3. PR & Issue Scraping",
+    "step4": "4. Task-Instance Assembly",
+}
+
+
+def load_or_compute_upstream_counts(
+    data_dir: Path, cache_dir: Path | None = None, force: bool = False
+) -> pd.DataFrame:
+    """Load or compute the upstream (steps 1-4) stage-count frame.
+
+    Counts come from :func:`scan_upstream_stage_counts`; when ``cache_dir`` is
+    given the frame is cached as ``stage_upstream_counts.parquet`` via
+    :func:`load_or_compute_stage` (pass ``force=True`` to rescan).
+    """
+    data_dir = Path(data_dir)
+
+    def _compute() -> pd.DataFrame:
+        return scan_upstream_stage_counts(data_dir)
+
+    if cache_dir is None:
+        return _compute()
+    return load_or_compute_stage(
+        Path(cache_dir) / "stage_upstream_counts.parquet", force=force, compute_fn=_compute
+    )
+
+
+def format_presentation_funnel_table(summary: dict) -> pd.DataFrame:
+    """Render ``summary`` in chronological stage order with presentation labels."""
+    rows: list[tuple[str, str, str]] = []
+    for entry in summary.get("upstream", []):
+        stage_key = str(entry.get("stage", ""))
+        key = (stage_key, str(entry.get("metric", "")))
+        stage_label, metric_label = _UPSTREAM_PRESENTATION_MAP.get(
+            key,
+            (
+                _UPSTREAM_STAGE_LABELS.get(stage_key, stage_key),
+                str(entry.get("metric", "")).capitalize(),
+            ),
+        )
+        rows.append((stage_label, metric_label, f"{int(entry.get('value', 0)):,}"))
+
+    stage_labels = (
+        ("step5", "5. Function-Level Pair Mining", "Mined query-function pairs"),
+        ("step6", "6. Instance Expansion", "Expanded training pairs"),
+        ("step7", "7. Quality Filtering", "Filtered training pairs"),
+    )
+    for step, label, pair_metric in stage_labels:
+        stats = summary.get(step, {})
+        rows += [
+            (label, "Repositories processed", f"{int(stats.get('shards', 0)):,}"),
+            (label, "Repositories with >= 1 pair", f"{int(stats.get('repos_with_pairs', 0)):,}"),
+            (label, "Repositories with 0 pairs", f"{int(stats.get('repos_zero_pairs', 0)):,}"),
+            (label, pair_metric, f"{int(stats.get('total_pairs', 0)):,}"),
+            (
+                label,
+                "Distinct task instances",
+                f"{int(stats.get('total_distinct_instances', 0)):,}",
+            ),
+        ]
+
+    attrition = summary.get("attrition", {})
+    rows += [
+        (
+            "Stage Attrition",
+            "Repositories dropped (Step 5 -> Step 6)",
+            f"{int(attrition.get('repos_dropped_step5_to_step6', 0)):,}",
+        ),
+        (
+            "Stage Attrition",
+            "Repositories lost (Step 6 -> Step 7)",
+            f"{int(attrition.get('repos_lost_step6_to_step7', 0)):,}",
+        ),
+        (
+            "Stage Attrition",
+            "Pair retention (Step 5 -> Step 6)",
+            f"{float(attrition.get('pair_retention_pct_step5_to_step6', 0.0)):.1f}%",
+        ),
+        (
+            "Stage Attrition",
+            "Pair retention (Step 6 -> Step 7)",
+            f"{float(attrition.get('pair_retention_pct_step6_to_step7', 0.0)):.1f}%",
+        ),
+        (
+            "Stage Attrition",
+            "Distinct-instance retention (Step 6 -> Step 7)",
+            f"{float(attrition.get('instance_retention_pct_step6_to_step7', 0.0)):.1f}%",
+        ),
+    ]
+    return pd.DataFrame(rows, columns=["Pipeline Stage", "Metric", "Value"])
 
 
 def format_corpus_summary_table(summary: dict) -> pd.DataFrame:
