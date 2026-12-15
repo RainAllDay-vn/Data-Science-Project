@@ -10,10 +10,15 @@ exercise every helper and loader interface against synthetic fixtures, run a
 headless Matplotlib chart smoke test, and verify that the notebook is readable
 (no dev jargon, short def-free cells) and executes top-to-bottom in a
 subprocess over a synthetic fixture.
+
+All Stage 1 funnel statistics are computed directly from Parquet shards on
+disk — the gdrive manifests are never read anywhere in `eda_helpers` or
+`eda.py` (several tests plant corrupt manifest files to prove this).
 """
 
 import json
 import math
+import os
 import re
 import sys
 import tempfile
@@ -22,6 +27,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 import matplotlib
 
@@ -47,78 +54,149 @@ eda = _load_eda_helpers()
 
 
 # ---------------------------------------------------------------------------
-# Synthetic manifest fixtures (mirror real gdrive manifest structure)
+# Synthetic Parquet-shard fixtures (mirror the real stage-output layout)
 # ---------------------------------------------------------------------------
-
-GI = 1024**3
 
 EXPECTED_FUNNEL_COLUMNS = [
     "repo_stem",
-    "step5_task_count",
     "step5_size_bytes",
-    "step6_instances",
-    "step7_instances",
+    "step6_size_bytes",
+    "step7_size_bytes",
+    "step5_pairs",
+    "step5_distinct_instances",
+    "step6_pairs",
+    "step6_distinct_instances",
+    "step7_pairs",
+    "step7_distinct_instances",
     "in_step5",
     "in_step6",
     "in_step7",
-    "excluded_from_step6",
-    "excluded_reason",
+    "dropped_after_step5",
     "repo_tier",
 ]
 
+PAIR_PLAIN_SCHEMA = pa.schema(
+    [
+        ("instance_id", pa.string()),
+        ("repo", pa.string()),
+        ("query", pa.string()),
+    ]
+)
 
-def _entry(file_name, size_bytes, task_count=None, instances=None):
-    entry = {"file_name": file_name, "size_bytes": size_bytes}
-    if task_count is not None:
-        entry["task_count"] = task_count
-        entry["num_tasks"] = task_count
-    if instances is not None:
-        entry["instances_count"] = instances
-    return entry
+# Compact step5 codec layout (column NAMES must match; dtypes are irrelevant
+# to the scanners, which only read row-group statistics + index columns).
+PAIR_COMPACT_SCHEMA = pa.schema(
+    [
+        ("kind", pa.uint8()),
+        ("str_val", pa.string()),
+        ("neg_id_idxs", pa.list_(pa.int32())),
+        ("neg_code_idxs", pa.list_(pa.int32())),
+        ("query_idx", pa.int32()),
+        ("pos_id_idx", pa.int32()),
+        ("pos_code_idx", pa.int32()),
+        ("neg_pool_idx", pa.int32()),
+        ("repo_idx", pa.int32()),
+        ("commit_idx", pa.int32()),
+        ("inst_idx", pa.int32()),
+    ]
+)
 
 
-def _synthetic_manifests():
-    """5 step5 repos; 2 excluded at step6 (1 tiny 1,686 B + 1 mega >=1 GiB)."""
-    m5 = {
-        "repos": {
-            "alpha": _entry("alpha-pairs.parquet", 1000, task_count=10),
-            "beta": _entry("beta-pairs.parquet", 2000, task_count=50),
-            "zero_repo": _entry("zero_repo-pairs.parquet", 3000, task_count=0),
-            "tiny_repo": _entry("tiny_repo-pairs.parquet", 1686, task_count=7),
-            "mega_repo": _entry("mega_repo-pairs.parquet", 2 * GI, task_count=90),
-        }
-    }
-    m6 = {
-        # Stale top-level header that MUST be ignored (per-repo sum = 420).
-        "total_instances_mined": 999999,
-        "repos": {
-            "alpha": _entry("alpha-mined.parquet", 1000, instances=120),
-            "beta": _entry("beta-mined.parquet", 2000, instances=300),
-            "zero_repo": _entry("zero_repo-mined.parquet", 3000, instances=0),
-        },
-    }
-    m7 = {
-        # Stale top-level header that MUST be ignored (per-repo sum = 130).
-        "total_instances_filtered": 888888,
-        "repos": {
-            "alpha": _entry("alpha-filtered.parquet", 900, instances=40),
-            "beta": _entry("beta-filtered.parquet", 1900, instances=90),
-            "zero_repo": _entry("zero_repo-filtered.parquet", 2900, instances=0),
-        },
-    }
-    return m5, m6, m7
+def _plain_pairs_table(rows):
+    return pa.Table.from_pylist(rows, schema=PAIR_PLAIN_SCHEMA)
+
+
+def _write_synthetic_stage_shards(data_dir: Path) -> None:
+    """Tiny step5/6/7 Parquet-shard corpus covering funnel edge cases.
+
+    step5: alpha (3 pairs / 2 instances), beta (2 / 1), gamma (1 / 1) plus a
+    Drive upload duplicate `gamma-pairs (1).parquet` (folded into gamma),
+    `late_repo` (empty 0-row shard), and stray non-parquet artifacts.
+    step6: alpha (4 / 2), beta (0 / 0); gamma and late_repo absent (dropped).
+    step7: alpha (2 / 2), beta (0 / 0).
+    """
+    step5 = data_dir / "step5_output"
+    step5.mkdir(parents=True)
+    pq.write_table(
+        _plain_pairs_table(
+            [
+                {"instance_id": "alpha-1", "repo": "alpha", "query": "q1"},
+                {"instance_id": "alpha-1", "repo": "alpha", "query": "q2"},
+                {"instance_id": "alpha-2", "repo": "alpha", "query": "q3"},
+            ]
+        ),
+        step5 / "alpha-pairs.parquet",
+    )
+    pq.write_table(
+        _plain_pairs_table(
+            [
+                {"instance_id": "beta-1", "repo": "beta", "query": "q1"},
+                {"instance_id": "beta-1", "repo": "beta", "query": "q2"},
+            ]
+        ),
+        step5 / "beta-pairs.parquet",
+    )
+    pq.write_table(
+        _plain_pairs_table([{"instance_id": "gamma-1", "repo": "gamma", "query": "q1"}]),
+        step5 / "gamma-pairs.parquet",
+    )
+    # Drive upload duplicate: folded into gamma's canonical shard counts.
+    pq.write_table(
+        _plain_pairs_table([{"instance_id": "gamma-1", "repo": "gamma", "query": "q1"}]),
+        step5 / "gamma-pairs (1).parquet",
+    )
+    # Zero-pair latecomer: empty shard, dropped before step 6.
+    pq.write_table(_plain_pairs_table([]), step5 / "late_repo-pairs.parquet")
+    # Stray non-parquet artifacts must be ignored.
+    (step5 / "revoltg_runner.zip").write_bytes(b"PK\x03\x04")
+    (step5 / "repo_contrastive_mined_filtered.jsonl").write_text("{}\n")
+
+    step6 = data_dir / "step6_output"
+    step6.mkdir(parents=True)
+    pq.write_table(
+        _plain_pairs_table(
+            [
+                {"instance_id": "alpha-1", "repo": "alpha", "query": "q1"},
+                {"instance_id": "alpha-1", "repo": "alpha", "query": "q2"},
+                {"instance_id": "alpha-2", "repo": "alpha", "query": "q3"},
+                {"instance_id": "alpha-2", "repo": "alpha", "query": "q4"},
+            ]
+        ),
+        step6 / "alpha-mined.parquet",
+    )
+    pq.write_table(_plain_pairs_table([]), step6 / "beta-mined.parquet")
+
+    step7 = data_dir / "step7_output"
+    step7.mkdir(parents=True)
+    pq.write_table(
+        _plain_pairs_table(
+            [
+                {"instance_id": "alpha-1", "repo": "alpha", "query": "q1"},
+                {"instance_id": "alpha-2", "repo": "alpha", "query": "q3"},
+            ]
+        ),
+        step7 / "alpha-filtered.parquet",
+    )
+    pq.write_table(_plain_pairs_table([]), step7 / "beta-filtered.parquet")
+
+
+def _write_corrupt_manifests(data_dir: Path) -> None:
+    """Plant fake/corrupt gdrive manifest files that must NEVER be read."""
+    for name in ("step5", "step6", "step7"):
+        path = data_dir / f"{name}_gdrive_manifest.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"{this is not valid json!!")
 
 
 def _synthetic_funnel_df():
     return pd.DataFrame(
         [
-            ["alpha", 10, 1000, 120, 40, True, True, True, False, None, "heavy"],
-            ["beta", 50, 2000, 300, 90, True, True, True, False, None, "heavy"],
-            ["mid_repo", 20, 1500, 20, 8, True, True, True, False, None, "medium"],
-            ["small_repo", 3, 800, 3, 1, True, True, True, False, None, "small"],
-            ["zero_repo", 0, 3000, 0, 0, True, True, True, False, None, "zero"],
-            ["tiny_repo", 7, 1686, 0, 0, True, False, False, True, "tiny_or_non_python", "zero"],
-            ["mega_repo", 90, 2 * GI, 0, 0, True, False, False, True, "mega_repo", "zero"],
+            ["alpha", 1000, 900, 800, 120, 40, 120, 40, 40, 40, True, True, True, False, "heavy"],
+            ["beta", 2000, 1900, 1800, 300, 90, 300, 90, 90, 90, True, True, True, False, "heavy"],
+            ["mid_repo", 1500, 1400, 1300, 20, 8, 20, 8, 8, 8, True, True, True, False, "medium"],
+            ["small_repo", 800, 700, 600, 3, 1, 3, 1, 1, 1, True, True, True, False, "small"],
+            ["zero_repo", 3000, 2900, 2800, 0, 0, 0, 0, 0, 0, True, True, True, False, "zero"],
+            ["late_repo", 1686, 0, 0, 0, 0, 0, 0, 0, 0, True, False, False, True, "zero"],
         ],
         columns=EXPECTED_FUNNEL_COLUMNS,
     )
@@ -167,90 +245,6 @@ class TestNormalizeRepoStem(unittest.TestCase):
     def test_empty_and_none_inputs(self):
         self.assertEqual(eda.normalize_repo_stem(""), "")
         self.assertEqual(eda.normalize_repo_stem(None), "")
-
-
-class TestSummarizeManifests(unittest.TestCase):
-    def setUp(self):
-        self.m5, self.m6, self.m7 = _synthetic_manifests()
-        self.summary = eda.summarize_manifests(self.m5, self.m6, self.m7)
-
-    def test_step5_counts_and_task_totals(self):
-        s5 = self.summary["step5"]
-        self.assertEqual(s5["repo_count"], 5)
-        self.assertEqual(s5["repos_with_tasks"], 4)
-        self.assertEqual(s5["repos_zero_tasks"], 1)
-        self.assertEqual(s5["total_tasks"], 157)  # 10 + 50 + 0 + 7 + 90
-
-    def test_ignores_stale_step6_step7_top_level_totals(self):
-        self.assertEqual(self.summary["step6"]["total_instances"], 420)  # 120 + 300 + 0
-        self.assertEqual(self.summary["step7"]["total_instances"], 130)  # 40 + 90 + 0
-        self.assertEqual(self.summary["step6"]["stale_top_level_total_instances"], 999999)
-        self.assertEqual(self.summary["step7"]["stale_top_level_total_instances"], 888888)
-
-    def test_step6_step7_repo_counts(self):
-        self.assertEqual(self.summary["step6"]["repo_count"], 3)
-        self.assertEqual(self.summary["step6"]["repos_with_instances"], 2)
-        self.assertEqual(self.summary["step6"]["repos_zero_instances"], 1)
-        self.assertEqual(self.summary["step7"]["repo_count"], 3)
-        self.assertEqual(self.summary["step7"]["repos_with_instances"], 2)
-        self.assertEqual(self.summary["step7"]["repos_zero_instances"], 1)
-
-    def test_excluded_repos_split_tiny_vs_mega(self):
-        excl = self.summary["excluded_from_step6"]
-        self.assertEqual(excl["count"], 2)
-        self.assertEqual(sorted(excl["tiny"]), ["tiny_repo"])
-        self.assertEqual(sorted(excl["mega"]), ["mega_repo"])
-        self.assertEqual(excl["other"], [])
-
-    def test_attrition_metrics(self):
-        att = self.summary["attrition"]
-        self.assertEqual(att["step5_to_step6_repo_loss"], 2)
-        self.assertEqual(att["step6_to_step7_repo_loss"], 0)
-        self.assertAlmostEqual(att["step6_to_step7_instance_retention_pct"], 100.0 * 130 / 420, places=6)
-
-    def test_handles_list_shaped_repos_defensively(self):
-        m6_list = {
-            "repos": [
-                {"repo": name, **entry} for name, entry in self.m6["repos"].items()
-            ]
-        }
-        summary = eda.summarize_manifests(self.m5, m6_list, self.m7)
-        self.assertEqual(summary["step6"]["total_instances"], 420)
-        self.assertEqual(summary["step6"]["repo_count"], 3)
-
-    def test_real_manifest_verified_facts(self):
-        """Against the real local manifests: 7,661 repos; 263,226 tasks; 878,373 / 211,863 instances; 14 excluded (7 tiny + 7 mega)."""
-        data_dir = REPO_ROOT / "data"
-        m5p = data_dir / "step5_gdrive_manifest.json"
-        if not m5p.exists():
-            self.skipTest("real manifests not available locally")
-        with open(m5p) as f:
-            r5 = json.load(f)
-        with open(data_dir / "step6_gdrive_manifest.json") as f:
-            r6 = json.load(f)
-        with open(data_dir / "step7_gdrive_manifest.json") as f:
-            r7 = json.load(f)
-        summary = eda.summarize_manifests(r5, r6, r7)
-        self.assertEqual(summary["step5"]["repo_count"], 7661)
-        self.assertEqual(summary["step5"]["total_tasks"], 263226)
-        self.assertEqual(summary["step5"]["repos_with_tasks"], 5678)
-        self.assertEqual(summary["step5"]["repos_zero_tasks"], 1983)
-        self.assertEqual(summary["step6"]["total_instances"], 878373)
-        self.assertEqual(summary["step7"]["total_instances"], 211863)
-        self.assertNotEqual(summary["step6"]["total_instances"], summary["step6"]["stale_top_level_total_instances"])
-        self.assertNotEqual(summary["step7"]["total_instances"], summary["step7"]["stale_top_level_total_instances"])
-        excl = summary["excluded_from_step6"]
-        self.assertEqual(excl["count"], 14)
-        self.assertEqual(len(excl["tiny"]), 7)
-        self.assertEqual(len(excl["mega"]), 7)
-        self.assertEqual(
-            sorted(excl["tiny"]),
-            ["ripgrep", "scalar", "sccache", "sentry-cli", "strict-kwargs", "typos", "zizmor"],
-        )
-        self.assertEqual(
-            sorted(excl["mega"]),
-            ["ray", "statsmodels", "sympy", "tensorflow", "twisted", "wxWidgets__Phoenix", "xarray"],
-        )
 
 
 class TestGiniAndTiers(unittest.TestCase):
@@ -421,17 +415,17 @@ class TestTableQualityAndBanner(unittest.TestCase):
 
     def test_format_scope_banner_full_corpus(self):
         banner = eda.format_scope_banner(
-            "Stage 1 — Funnel", "repository", "N = 7,661 repos (manifest union)", exact_full_corpus=True
+            "Stage 1 — Funnel", "repository", "N = 7,661 repos (local shards)", exact_full_corpus=True
         )
         self.assertIn("Stage 1 — Funnel", banner)
         self.assertIn("repository", banner)
-        self.assertIn("N = 7,661 repos (manifest union)", banner)
+        self.assertIn("N = 7,661 repos (local shards)", banner)
         self.assertIn("EXACT FULL CORPUS", banner)
         self.assertNotIn("UPSTREAM REFERENCE", banner)
 
     def test_format_scope_banner_partial_or_upstream(self):
         banner = eda.format_scope_banner(
-            "Stage 1 — Funnel", "repository", "step1_output absent locally", exact_full_corpus=False
+            "Stage 1 — Funnel", "repository", "step5_output absent locally", exact_full_corpus=False
         )
         self.assertIn("UPSTREAM REFERENCE", banner)
         self.assertNotIn("EXACT FULL CORPUS", banner)
@@ -455,10 +449,10 @@ class TestThemeTitleAndNumberFormat(unittest.TestCase):
 
         fig, ax = plt.subplots()
         try:
-            eda.set_insight_title(ax, "Insight title", "source: manifests | N = 7,661 repos | filter: none")
+            eda.set_insight_title(ax, "Insight title", "source: local data shards | N = 7,661 repos | filter: none")
             self.assertIn("Insight title", ax.get_title(loc="left"))
             all_text = " ".join(t.get_text() for t in ax.texts)
-            self.assertIn("source: manifests | N = 7,661 repos | filter: none", all_text)
+            self.assertIn("source: local data shards | N = 7,661 repos | filter: none", all_text)
         finally:
             plt.close(fig)
 
@@ -531,63 +525,457 @@ class TestLoadOrComputeStage(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# Stage 1 funnel & chart tests
+# Shard scanners (Stage 1 funnel inputs, computed from disk — no manifests)
+# ---------------------------------------------------------------------------
+
+
+class TestScanStageShards(unittest.TestCase):
+    def test_counts_canonical_shards_folds_duplicates_ignores_strays(self):
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            _write_synthetic_stage_shards(data_dir)
+            df = eda.scan_stage_shards(data_dir, "step5")
+            self.assertEqual(list(df.columns), ["repo_stem", "size_bytes", "pairs", "distinct_instances"])
+            self.assertEqual(sorted(df["repo_stem"]), ["alpha", "beta", "gamma", "late_repo"])
+            by_repo = df.set_index("repo_stem")
+            self.assertEqual(int(by_repo.at["alpha", "pairs"]), 3)
+            self.assertEqual(int(by_repo.at["alpha", "distinct_instances"]), 2)
+            self.assertEqual(int(by_repo.at["beta", "pairs"]), 2)
+            self.assertEqual(int(by_repo.at["beta", "distinct_instances"]), 1)
+            # Drive duplicate copy is skipped when the canonical shard exists:
+            # gamma reports ONLY the canonical shard's counts, never a sum.
+            self.assertEqual(int(by_repo.at["gamma", "pairs"]), 1)
+            self.assertEqual(int(by_repo.at["gamma", "distinct_instances"]), 1)
+            self.assertGreater(int(by_repo.at["alpha", "size_bytes"]), 0)
+            # Empty 0-row shard reports zeros, not NaN.
+            self.assertEqual(int(by_repo.at["late_repo", "pairs"]), 0)
+            self.assertEqual(int(by_repo.at["late_repo", "distinct_instances"]), 0)
+
+    def test_step6_step7_scans(self):
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            _write_synthetic_stage_shards(data_dir)
+            df6 = eda.scan_stage_shards(data_dir, "step6")
+            self.assertEqual(sorted(df6["repo_stem"]), ["alpha", "beta"])
+            by6 = df6.set_index("repo_stem")
+            self.assertEqual(int(by6.at["alpha", "pairs"]), 4)
+            self.assertEqual(int(by6.at["alpha", "distinct_instances"]), 2)
+            self.assertEqual(int(by6.at["beta", "pairs"]), 0)
+            df7 = eda.scan_stage_shards(data_dir, "step7")
+            by7 = df7.set_index("repo_stem")
+            self.assertEqual(int(by7.at["alpha", "pairs"]), 2)
+            self.assertEqual(int(by7.at["alpha", "distinct_instances"]), 2)
+
+    def test_missing_stage_dir_returns_empty_frame(self):
+        with tempfile.TemporaryDirectory() as td:
+            df = eda.scan_stage_shards(Path(td), "step7")
+            self.assertTrue(df.empty)
+            self.assertEqual(list(df.columns), ["repo_stem", "size_bytes", "pairs", "distinct_instances"])
+
+    def test_unknown_stage_raises(self):
+        with tempfile.TemporaryDirectory() as td, self.assertRaises(ValueError):
+            eda.scan_stage_shards(Path(td), "step4")
+
+    def test_scan_accepts_max_ram_mb(self):
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            _write_synthetic_stage_shards(data_dir)
+            df = eda.scan_stage_shards(data_dir, "step5", max_ram_mb=1536)
+            self.assertEqual(sorted(df["repo_stem"]), ["alpha", "beta", "gamma", "late_repo"])
+
+    def test_compact_codec_shard_pair_counts(self):
+        from src.process.helpers.step5_codec import encode_pairs_file
+        from src.process.step5_get_train_by_repo import PAIRS_SCHEMA
+
+        with tempfile.TemporaryDirectory() as td:
+            rows = [
+                {"query": "q1", "positive_id": "a.py/f1", "positive_code": "def p1(): pass",
+                 "negative_ids": ["b.py/g1"], "negative_codes": ["def g(): pass"],
+                 "repo": "org/repo", "base_commit": "c1", "instance_id": "org__repo-1"},
+                {"query": "q2", "positive_id": "a.py/f2", "positive_code": "def p2(): pass",
+                 "negative_ids": ["b.py/g2"], "negative_codes": ["def g2(): pass"],
+                 "repo": "org/repo", "base_commit": "c2", "instance_id": "org__repo-2"},
+                {"query": "q3", "positive_id": "a.py/f3", "positive_code": "def p3(): pass",
+                 "negative_ids": ["b.py/g3"], "negative_codes": ["def g3(): pass"],
+                 "repo": "org/repo", "base_commit": "c2", "instance_id": "org__repo-2"},
+            ]
+            raw = Path(td) / "raw-pairs.parquet"
+            pq.write_table(pa.Table.from_pylist(rows, schema=PAIRS_SCHEMA), raw)
+            compact = Path(td) / "compact-pairs.parquet"
+            encode_pairs_file(str(raw), str(compact))
+            stats = eda.loaders._count_shard_pairs(compact)
+            self.assertEqual(stats, (3, 2))  # 3 pair rows, 2 distinct instances
+
+    def test_mixed_kind_row_group_counts_pair_rows(self):
+        with tempfile.TemporaryDirectory() as td:
+            shard = Path(td) / "mixed-pairs.parquet"
+            rows = [
+                {"kind": 0, "str_val": "inst-a", "neg_id_idxs": None, "neg_code_idxs": None,
+                 "query_idx": None, "pos_id_idx": None, "pos_code_idx": None, "neg_pool_idx": None,
+                 "repo_idx": None, "commit_idx": None, "inst_idx": None},
+                {"kind": 1, "str_val": None, "neg_id_idxs": [1, 2], "neg_code_idxs": [3],
+                 "query_idx": None, "pos_id_idx": None, "pos_code_idx": None, "neg_pool_idx": None,
+                 "repo_idx": None, "commit_idx": None, "inst_idx": None},
+                {"kind": 2, "str_val": None, "neg_id_idxs": None, "neg_code_idxs": None,
+                 "query_idx": 5, "pos_id_idx": 6, "pos_code_idx": 7, "neg_pool_idx": 0,
+                 "repo_idx": 8, "commit_idx": 9, "inst_idx": 0},
+            ]
+            pq.write_table(pa.Table.from_pylist(rows, schema=PAIR_COMPACT_SCHEMA), shard)
+            stats = eda.loaders._count_shard_pairs(shard)
+            self.assertEqual(stats, (1, 1))  # 1 pair row with inst_idx=0
+
+
+class TestScanUpstreamStageCounts(unittest.TestCase):
+    def _fixtures(self, d: Path) -> None:
+        s1 = d / "step1_output"
+        s1.mkdir(parents=True)
+        (s1 / "pypi_rankings.jsonl").write_text(
+            json.dumps({"rank": 0, "name": "a"}) + "\n" + json.dumps({"rank": 1, "name": "b"}) + "\n"
+        )
+        s2 = d / "step2_output"
+        s2.mkdir(parents=True)
+        (s2 / "valid_top_pypi_gitrepos.jsonl").write_text(json.dumps(["o/r1", "o/r2", "o/r3"]))
+        tasks = d / "step3_output" / "tasks"
+        tasks.mkdir(parents=True)
+        pq.write_table(
+            pa.table({"instance_id": ["i1", "i2", "i3", "i4"]}), tasks / "a-task-instances.parquet"
+        )
+        pq.write_table(
+            pa.table({"instance_id": ["i5", "i6"]}), tasks / ".github-task-instances.parquet"
+        )
+        prs = d / "step3_output" / "prs"
+        prs.mkdir(parents=True)
+        pq.write_table(pa.table({"number": [1, 2, 3, 4, 5]}), prs / "a-prs.parquet")
+        part_dir_a = d / "step4_output" / "tasks" / "o" / "r1"
+        part_dir_b = d / "step4_output" / "tasks" / "o" / "r2"
+        part_dir_a.mkdir(parents=True)
+        part_dir_b.mkdir(parents=True)
+        pq.write_table(pa.table({"instance_id": ["i1", "i2"]}), part_dir_a / "part-000000.parquet")
+        pq.write_table(pa.table({"instance_id": ["i3"]}), part_dir_b / "part-000000.parquet")
+        pq.write_table(pa.table({"instance_id": ["i4", "i5"]}), part_dir_b / "part-000001.parquet")
+
+    def test_counts_every_upstream_stage(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            self._fixtures(d)
+            df = eda.scan_upstream_stage_counts(d)
+            self.assertEqual(list(df.columns), ["stage", "metric", "value"])
+            got = {(row.stage, row.metric): int(row.value) for row in df.itertuples()}
+            self.assertEqual(got[("step1", "packages ranked")], 2)
+            self.assertEqual(got[("step2", "valid github repos")], 3)
+            self.assertEqual(got[("step3", "task-instance shards")], 2)
+            self.assertEqual(got[("step3", "task-instance rows")], 6)
+            self.assertEqual(got[("step3", "PR shards")], 1)
+            self.assertEqual(got[("step3", "PR rows")], 5)
+            self.assertEqual(got[("step4", "repos with task instances")], 2)
+            self.assertEqual(got[("step4", "task-instance rows")], 5)
+
+    def test_missing_dirs_yield_empty_frame(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            df = eda.scan_upstream_stage_counts(Path(td))
+            self.assertTrue(df.empty)
+            self.assertEqual(list(df.columns), ["stage", "metric", "value"])
+
+
+class TestMemoryCap(unittest.TestCase):
+    """Strict RAM-cap helpers (`eda_helpers/memory.py`) and streaming enforcement."""
+
+    def setUp(self):
+        self._saved_env = os.environ.pop("EDA_MAX_RAM_MB", None)
+        self._saved_cap = eda.memory._active_cap_mb
+        eda.memory._active_cap_mb = None  # isolate from configure_memory_cap in other tests
+
+    def tearDown(self):
+        eda.memory._active_cap_mb = self._saved_cap
+        if self._saved_env is None:
+            os.environ.pop("EDA_MAX_RAM_MB", None)
+        else:
+            os.environ["EDA_MAX_RAM_MB"] = self._saved_env
+
+    def test_memory_budget_exceeded_is_memory_error(self):
+        self.assertTrue(issubclass(eda.memory.MemoryBudgetExceeded, MemoryError))
+
+    def test_get_active_ram_cap_mb_env_override_and_validation(self):
+        self.assertEqual(eda.memory.get_active_ram_cap_mb(), eda.memory.DEFAULT_MAX_RAM_MB)
+        os.environ["EDA_MAX_RAM_MB"] = "2048"
+        self.assertEqual(eda.memory.get_active_ram_cap_mb(), 2048)
+        self.assertEqual(eda.memory.get_active_ram_cap_mb(512), 512)  # explicit arg wins
+        for bad in ("0", "-5", "not-a-number"):
+            os.environ["EDA_MAX_RAM_MB"] = bad
+            with self.assertRaises(ValueError):
+                eda.memory.get_active_ram_cap_mb()
+        with self.assertRaises(ValueError):
+            eda.memory.get_active_ram_cap_mb(0)
+
+    def test_get_process_rss_mb_positive_and_plausible(self):
+        rss = eda.memory.get_process_rss_mb()
+        self.assertGreater(rss, 0.0)
+        self.assertLess(rss, 64 * 1024)  # a pytest process stays far below 64 GiB
+
+    def test_configure_memory_cap_caps_pyarrow_threads_and_returns_cap(self):
+        import pyarrow as pa
+
+        cap = eda.memory.configure_memory_cap(1536)
+        self.assertEqual(cap, 1536)
+        self.assertEqual(eda.memory.get_active_ram_cap_mb(), 1536)
+        self.assertLessEqual(pa.cpu_count(), 2)
+        self.assertLessEqual(pa.io_thread_count(), 2)
+
+    def test_configure_memory_cap_reads_env_when_no_arg(self):
+        os.environ["EDA_MAX_RAM_MB"] = "1024"
+        self.assertEqual(eda.memory.configure_memory_cap(), 1024)
+
+    def test_check_ram_budget_raises_when_cap_below_live_rss(self):
+        rss = eda.memory.get_process_rss_mb()
+        with self.assertRaises(eda.memory.MemoryBudgetExceeded):
+            eda.memory.check_ram_budget(max_ram_mb=max(1, int(rss) // 2), context="unit test")
+        # Generous cap must never raise and must return the live RSS.
+        self.assertGreater(eda.memory.check_ram_budget(max_ram_mb=max(64, int(rss * 10))), 0.0)
+
+    def test_scan_stage_shards_skips_duplicate_copies_instead_of_summing(self):
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            _write_synthetic_stage_shards(data_dir)
+            df = eda.scan_stage_shards(data_dir, "step5")
+            by_repo = df.set_index("repo_stem")
+            # gamma canonical shard holds 1 pair / 1 instance; the ` (1)` Drive
+            # copy must be ignored, never summed onto the canonical counts.
+            self.assertEqual(int(by_repo.at["gamma", "pairs"]), 1)
+            self.assertEqual(int(by_repo.at["gamma", "distinct_instances"]), 1)
+
+    def test_scan_stage_shards_falls_back_to_one_duplicate_when_canonical_missing(self):
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            _write_synthetic_stage_shards(data_dir)
+            (data_dir / "step5_output" / "gamma-pairs.parquet").unlink()
+            df = eda.scan_stage_shards(data_dir, "step5")
+            by_repo = df.set_index("repo_stem")
+            self.assertEqual(int(by_repo.at["gamma", "pairs"]), 1)
+            self.assertEqual(int(by_repo.at["gamma", "distinct_instances"]), 1)
+
+    def test_load_stage_data_raises_memory_budget_exceeded_with_tiny_cap(self):
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            _write_synthetic_stage_shards(data_dir)
+            for stage in ("step5", "step6", "step7"):
+                with self.assertRaises(eda.memory.MemoryBudgetExceeded):
+                    eda.load_stage_data(data_dir, stage, max_ram_mb=1)
+
+    def test_load_stage_data_honors_env_cap_when_arg_missing(self):
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            _write_synthetic_stage_shards(data_dir)
+            os.environ["EDA_MAX_RAM_MB"] = "1"
+            try:
+                with self.assertRaises(eda.memory.MemoryBudgetExceeded):
+                    eda.load_stage_data(data_dir, "step6")
+            finally:
+                os.environ.pop("EDA_MAX_RAM_MB", None)
+
+
+# ---------------------------------------------------------------------------
+# Stage 1 funnel & summary (data-driven; manifests never read)
 # ---------------------------------------------------------------------------
 
 
 class TestBuildStage1Funnel(unittest.TestCase):
-    def test_build_from_synthetic_manifest_files(self):
-        m5, m6, m7 = _synthetic_manifests()
+    def test_build_from_synthetic_shard_files(self):
         with tempfile.TemporaryDirectory() as td:
             data_dir = Path(td)
-            (data_dir / "step5_gdrive_manifest.json").write_text(json.dumps(m5))
-            (data_dir / "step6_gdrive_manifest.json").write_text(json.dumps(m6))
-            (data_dir / "step7_gdrive_manifest.json").write_text(json.dumps(m7))
+            _write_synthetic_stage_shards(data_dir)
+            _write_corrupt_manifests(data_dir)
 
             df, summary = eda.build_stage1_repo_funnel(data_dir=data_dir)
 
             self.assertEqual(list(df.columns), EXPECTED_FUNNEL_COLUMNS)
-            self.assertEqual(len(df), 5)  # union of manifest repo keys
-            self.assertEqual(int(df["step6_instances"].sum()), 420)
-            self.assertEqual(int(df["step7_instances"].sum()), 130)
-            self.assertEqual(int(df["step5_task_count"].sum()), 157)
+            self.assertEqual(len(df), 4)  # union of shard stems
+            by_repo = df.set_index("repo_stem")
+            alpha = by_repo.loc["alpha"]
+            self.assertTrue(alpha["in_step5"] and alpha["in_step6"] and alpha["in_step7"])
+            self.assertFalse(alpha["dropped_after_step5"])
+            self.assertEqual(int(alpha["step5_pairs"]), 3)
+            self.assertEqual(int(alpha["step6_pairs"]), 4)
+            self.assertEqual(int(alpha["step7_pairs"]), 2)
+            self.assertEqual(alpha["repo_tier"], "small")  # tier from step6_pairs (4)
+            beta = by_repo.loc["beta"]
+            self.assertTrue(beta["in_step6"])  # shard exists even though 0 pairs
+            self.assertFalse(beta["dropped_after_step5"])
+            self.assertEqual(beta["repo_tier"], "zero")
+            gamma = by_repo.loc["gamma"]
+            self.assertTrue(gamma["in_step5"])
+            self.assertFalse(gamma["in_step6"])
+            self.assertFalse(gamma["in_step7"])
+            self.assertTrue(gamma["dropped_after_step5"])
+            self.assertEqual(int(gamma["step6_pairs"]), 0)
+            late = by_repo.loc["late_repo"]
+            self.assertTrue(late["in_step5"])
+            self.assertFalse(late["in_step6"])
+            self.assertTrue(late["dropped_after_step5"])
+            self.assertEqual(int(late["step5_pairs"]), 0)
 
-            tiny = df.loc[df["repo_stem"] == "tiny_repo"].iloc[0]
-            self.assertTrue(tiny["excluded_from_step6"])
-            self.assertFalse(tiny["in_step6"])
-            self.assertEqual(tiny["excluded_reason"], "tiny_or_non_python")
-            mega = df.loc[df["repo_stem"] == "mega_repo"].iloc[0]
-            self.assertTrue(mega["excluded_from_step6"])
-            self.assertEqual(mega["excluded_reason"], "mega_repo")
-            alpha = df.loc[df["repo_stem"] == "alpha"].iloc[0]
-            self.assertFalse(alpha["excluded_from_step6"])
-            # None in the row dicts; pandas/parquet represent it as NaN/null (same missing marker).
-            self.assertTrue(pd.isna(alpha["excluded_reason"]))
-            self.assertEqual(alpha["repo_tier"], "heavy")  # 120 step6 instances
-            self.assertEqual(
-                set(df["in_step5"]), {True}
-            )
-            self.assertEqual(int(df["in_step6"].sum()), 3)
-            self.assertEqual(int(df["in_step7"].sum()), 3)
-            self.assertEqual(summary["step6"]["total_instances"], 420)
+            self.assertEqual(summary["step5"]["shards"], 4)
+            self.assertEqual(summary["step5"]["repos_with_pairs"], 3)
+            self.assertEqual(summary["step5"]["total_pairs"], 6)  # gamma dup skipped
+            self.assertEqual(summary["step5"]["total_distinct_instances"], 4)
+            self.assertEqual(summary["step6"]["shards"], 2)
+            self.assertEqual(summary["step6"]["total_pairs"], 4)
+            self.assertEqual(summary["step6"]["total_distinct_instances"], 2)
+            self.assertEqual(summary["step7"]["shards"], 2)
+            self.assertEqual(summary["step7"]["total_pairs"], 2)
+            att = summary["attrition"]
+            self.assertEqual(att["repos_dropped_step5_to_step6"], 2)
+            self.assertEqual(att["repos_dropped_step5_to_step6_names"], ["gamma", "late_repo"])
+            self.assertEqual(att["repos_lost_step6_to_step7"], 0)
+            self.assertEqual(att["pair_retention_pct_step6_to_step7"], 50.0)
+            self.assertEqual(att["instance_retention_pct_step6_to_step7"], 100.0)
 
-    def test_missing_manifests_raise_file_not_found(self):
+    def test_missing_stage_dirs_raise_file_not_found(self):
         with tempfile.TemporaryDirectory() as td:
             with self.assertRaises(FileNotFoundError):
                 eda.build_stage1_repo_funnel(data_dir=Path(td))
 
-    def test_real_manifests_funnel_row_count(self):
+    def test_partial_data_dir_is_missing_safe(self):
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            (data_dir / "step5_output").mkdir(parents=True)
+            pq.write_table(
+                _plain_pairs_table([{"instance_id": "i1", "repo": "r", "query": "q"}]),
+                data_dir / "step5_output" / "alpha-pairs.parquet",
+            )
+            df, summary = eda.build_stage1_repo_funnel(data_dir=data_dir)
+            self.assertEqual(len(df), 1)
+            self.assertEqual(summary["step5"]["total_pairs"], 1)
+            self.assertEqual(summary["step6"]["shards"], 0)
+            self.assertEqual(summary["step7"]["shards"], 0)
+
+    def test_no_cache_dir_writes_no_cache(self):
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            _write_synthetic_stage_shards(data_dir)
+            eda.build_stage1_repo_funnel(data_dir=data_dir)
+            self.assertFalse((data_dir / "eda_cache").exists())
+
+    def test_cache_dir_reuses_funnel_without_rescan_and_force_rebuilds(self):
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            _write_synthetic_stage_shards(data_dir)
+            cache_dir = Path(td) / "cache"
+            df1, _ = eda.build_stage1_repo_funnel(data_dir, cache_dir=cache_dir)
+            self.assertTrue((cache_dir / "stage1_repo_funnel.parquet").exists())
+            pq.write_table(
+                _plain_pairs_table([{"instance_id": "delta-1", "repo": "delta", "query": "q"}]),
+                data_dir / "step5_output" / "delta-pairs.parquet",
+            )
+            df2, _ = eda.build_stage1_repo_funnel(data_dir, cache_dir=cache_dir)
+            self.assertEqual(len(df2), len(df1))  # served from cache
+            self.assertNotIn("delta", set(df2["repo_stem"]))
+            df3, summary3 = eda.build_stage1_repo_funnel(data_dir, cache_dir=cache_dir, force=True)
+            self.assertIn("delta", set(df3["repo_stem"]))
+            self.assertEqual(summary3["step5"]["shards"], 5)
+
+    def test_summary_table_contains_no_manifest_wording(self):
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            _write_synthetic_stage_shards(data_dir)
+            _write_corrupt_manifests(data_dir)
+            _, summary = eda.build_stage1_repo_funnel(data_dir)
+            table = eda.format_corpus_summary_table(summary)
+            self.assertEqual(list(table.columns), ["stage", "metric", "value"])
+            blob = " ".join(str(cell) for cell in table.to_numpy().ravel())
+            self.assertNotIn("manifest", blob.lower())
+
+
+class TestSummarizeCorpusFunnel(unittest.TestCase):
+    def setUp(self):
+        self.summary = eda.summarize_corpus_funnel(_synthetic_funnel_df())
+
+    def test_per_stage_counts(self):
+        self.assertEqual(self.summary["step5"]["shards"], 6)
+        self.assertEqual(self.summary["step5"]["repos_with_pairs"], 4)
+        self.assertEqual(self.summary["step5"]["repos_zero_pairs"], 2)
+        self.assertEqual(self.summary["step5"]["total_pairs"], 443)
+        self.assertEqual(self.summary["step5"]["total_distinct_instances"], 139)
+        self.assertEqual(self.summary["step6"]["shards"], 5)
+        self.assertEqual(self.summary["step6"]["repos_with_pairs"], 4)
+        self.assertEqual(self.summary["step6"]["total_pairs"], 443)
+        self.assertEqual(self.summary["step7"]["shards"], 5)
+        self.assertEqual(self.summary["step7"]["total_pairs"], 139)
+
+    def test_attrition_and_retention(self):
+        att = self.summary["attrition"]
+        self.assertEqual(att["repos_dropped_step5_to_step6"], 1)
+        self.assertEqual(att["repos_dropped_step5_to_step6_names"], ["late_repo"])
+        self.assertEqual(att["repos_lost_step6_to_step7"], 0)
+        self.assertEqual(att["pair_retention_pct_step6_to_step7"], round(100.0 * 139 / 443, 1))
+        self.assertEqual(att["instance_retention_pct_step6_to_step7"], 100.0)
+
+    def test_zero_denominators_are_safe(self):
+        empty = eda.summarize_corpus_funnel(pd.DataFrame(columns=EXPECTED_FUNNEL_COLUMNS))
+        self.assertEqual(empty["step5"]["total_pairs"], 0)
+        att = empty["attrition"]
+        self.assertEqual(att["pair_retention_pct_step6_to_step7"], 0.0)
+        self.assertEqual(att["instance_retention_pct_step6_to_step7"], 0.0)
+
+    def test_upstream_counts_included_when_supplied(self):
+        upstream = pd.DataFrame(
+            [
+                {"stage": "step1", "metric": "packages ranked", "value": 11000},
+                {"stage": "step2", "metric": "valid github repos", "value": 7766},
+            ]
+        )
+        summary = eda.summarize_corpus_funnel(_synthetic_funnel_df(), upstream)
+        self.assertEqual(len(summary["upstream"]), 2)
+        table = eda.format_corpus_summary_table(summary)
+        blob = " ".join(str(cell) for cell in table.to_numpy().ravel())
+        self.assertIn("packages ranked", blob)
+        self.assertIn(11000, set(table["value"].tolist()))
+        self.assertNotIn("manifest", blob.lower())
+
+
+class TestRealDataFunnel(unittest.TestCase):
+    """Exact funnel counts against the real local corpus.
+
+    Empirical totals verified by execution over `data/` (Dec 2026):
+    step5 7,661 shards / 893,467 pairs / 131,895 distinct instances;
+    step6 7,654 / 890,725 / 131,887; step7 7,654 / 214,489 / 93,755.
+    (Ten ` (1).parquet` Drive duplicate copies totalling 644 pairs / +83
+    instances existed when the first scan was authored but were removed from
+    `data/step5_output` mid-task; the scanner folds such duplicates into their
+    canonical shard when present, so both corpus states are handled.)
+    """
+
+    def test_real_corpus_funnel_counts(self):
         data_dir = REPO_ROOT / "data"
-        if not (data_dir / "step5_gdrive_manifest.json").exists():
-            self.skipTest("real manifests not available locally")
-        df, summary = eda.build_stage1_repo_funnel(data_dir=data_dir)
+        if not (data_dir / "step5_output").exists():
+            self.skipTest("real step5_output not available locally")
+        df, summary = eda.build_stage1_repo_funnel(data_dir)
         self.assertEqual(len(df), 7661)
-        self.assertEqual(int(df["step6_instances"].sum()), 878373)
-        self.assertEqual(int(df["step7_instances"].sum()), 211863)
-        excluded = df[df["excluded_from_step6"]]
-        self.assertEqual(len(excluded), 14)
-        self.assertEqual((excluded["excluded_reason"] == "tiny_or_non_python").sum(), 7)
-        self.assertEqual((excluded["excluded_reason"] == "mega_repo").sum(), 7)
+        s5, s6, s7 = summary["step5"], summary["step6"], summary["step7"]
+        self.assertEqual(s5["shards"], 7661)
+        self.assertEqual(s5["total_pairs"], 893467)
+        self.assertEqual(s5["total_distinct_instances"], 131895)
+        self.assertEqual(s5["repos_with_pairs"], 4548)
+        self.assertEqual(s6["shards"], 7654)
+        self.assertEqual(s6["total_pairs"], 890725)
+        self.assertEqual(s6["total_distinct_instances"], 131887)
+        self.assertEqual(s6["repos_with_pairs"], 4548)
+        self.assertEqual(s7["shards"], 7654)
+        self.assertEqual(s7["total_pairs"], 214489)
+        self.assertEqual(s7["total_distinct_instances"], 93755)
+        self.assertEqual(s7["repos_with_pairs"], 4323)
+        att = summary["attrition"]
+        self.assertEqual(att["repos_dropped_step5_to_step6"], 7)
+        self.assertEqual(
+            set(att["repos_dropped_step5_to_step6_names"]),
+            {"ripgrep", "scalar", "sccache", "sentry-cli", "strict-kwargs", "typos", "zizmor"},
+        )
+        self.assertEqual(att["repos_lost_step6_to_step7"], 0)
+        self.assertEqual(att["pair_retention_pct_step6_to_step7"], 24.1)
+        self.assertEqual(att["instance_retention_pct_step6_to_step7"], 71.1)
 
 
 class TestStage1ChartsSmoke(unittest.TestCase):
@@ -595,8 +983,7 @@ class TestStage1ChartsSmoke(unittest.TestCase):
         import matplotlib.pyplot as plt
 
         funnel_df = _synthetic_funnel_df()
-        m5, m6, m7 = _synthetic_manifests()
-        summary = eda.summarize_manifests(m5, m6, m7)
+        summary = eda.summarize_corpus_funnel(funnel_df)
         with tempfile.TemporaryDirectory() as td:
             out_dir = Path(td)
             paths = eda.make_stage1_charts(funnel_df, summary, out_dir)
@@ -608,6 +995,15 @@ class TestStage1ChartsSmoke(unittest.TestCase):
             for p in paths:
                 self.assertTrue(p.exists(), msg=f"missing {p}")
                 self.assertGreater(p.stat().st_size, 0, msg=f"empty {p}")
+        plt.close("all")
+
+    def test_chart_source_lines_have_no_manifest_attribution(self):
+        import matplotlib.pyplot as plt
+
+        source = eda.charts.chart_source_line(n_repos=7661)
+        self.assertIn("local", source.lower())
+        self.assertNotIn("manifest", source.lower())
+        self.assertIn("7,661", source)
         plt.close("all")
 
     def test_headless_figure_smoke_with_theme_and_title(self):
@@ -733,6 +1129,48 @@ class TestLoadStageStep3Step4(unittest.TestCase):
             self.assertEqual(len(df), 1)
             self.assertIn("test_patch", df.columns)
             self.assertTrue(pd.isna(df["test_patch"].iloc[0]))  # None/NaN, no KeyError
+
+    def test_step3_parquet_shards_loaded(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            tasks = d / "step3_output" / "tasks"
+            tasks.mkdir(parents=True)
+            pq.write_table(
+                pa.table(
+                    {
+                        "repo": ["alpha"],
+                        "pull_number": [1],
+                        "instance_id": ["i1"],
+                        "base_commit": ["c1"],
+                        "patch": ["p"],
+                        "test_patch": ["tp"],
+                        "problem_statement": ["s" * 60],
+                    }
+                ),
+                tasks / "alpha-task-instances.parquet",
+            )
+            prs = d / "step3_output" / "prs"
+            prs.mkdir(parents=True)
+            pq.write_table(
+                pa.table(
+                    {
+                        "owner": ["alpha"],
+                        "repo": ["alpha"],
+                        "number": [7],
+                        "item": [{"title": "t"}],
+                        "resolved_issues": [[]],
+                    }
+                ),
+                prs / "alpha-prs.parquet",
+            )
+            df = eda.load_stage_data(d, "step3", repos=["alpha"])
+            self.assertEqual(len(df), 2)
+            self.assertEqual(set(df["repo_stem"]), {"alpha"})
+            self.assertIn("instance_id", df.columns)
+            self.assertIn("pull_number", df.columns)
+            sub = eda.load_stage_data(d, "step3", repos=["other__repo"])
+            self.assertTrue(sub.empty)
 
     def test_step4_nested_tasks_parquet_layout(self):
         import pyarrow as pa, pyarrow.parquet as pq
@@ -893,16 +1331,10 @@ class TestNotebookReadabilityAndExecution(unittest.TestCase):
         import os
         import subprocess
 
-        m5, m6, m7 = _synthetic_manifests()
         with tempfile.TemporaryDirectory() as td:
             data_dir = Path(td) / "data"
-            data_dir.mkdir()
-            for name, payload in (
-                ("step5_gdrive_manifest.json", m5),
-                ("step6_gdrive_manifest.json", m6),
-                ("step7_gdrive_manifest.json", m7),
-            ):
-                (data_dir / name).write_text(json.dumps(payload))
+            _write_synthetic_stage_shards(data_dir)
+            _write_corrupt_manifests(data_dir)  # must be ignored end-to-end
             env = dict(os.environ, DATA_DIR=str(data_dir))
             result = subprocess.run(
                 [sys.executable, str(EDA_PY)],
@@ -913,6 +1345,7 @@ class TestNotebookReadabilityAndExecution(unittest.TestCase):
                 timeout=300,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("manifest", result.stdout.lower())
             charts_dir = data_dir / "eda_cache" / "charts"
             written = sorted(p.name for p in charts_dir.glob("*.png")) if charts_dir.exists() else []
             self.assertEqual(

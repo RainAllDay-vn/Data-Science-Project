@@ -1,21 +1,25 @@
 """Data discovery and stage loaders for the issue-to-code retrieval corpus.
 
 Pure loading utilities for the 7-stage pipeline outputs (``data/step*_output``):
-manifest reading, per-repository shard loading, corpus summaries, and the
-Stage 1 repository funnel. Importing this module is side-effect free apart
-from ``Path.exists()`` probes performed by :func:`resolve_data_dir`.
+per-repository shard scanning, per-repository shard loading, corpus summaries,
+and the Stage 1 repository funnel. Every Stage 1 statistic is computed directly
+from the Parquet shards on disk — no gdrive manifests are read anywhere in this
+package. Importing this module is side-effect free apart from ``Path.exists()``
+probes performed by :func:`resolve_data_dir`.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import warnings
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 try:
@@ -23,15 +27,14 @@ try:
 except ImportError:
     step5_codec = None
 
-TINY_EXCLUDE_MAX_BYTES = 1_048_576
-MEGA_EXCLUDE_MIN_BYTES = 1_073_741_824
+from .memory import check_ram_budget, configure_memory_cap, get_active_ram_cap_mb, trim_memory
 
 _COLAB_DRIVE_DATA_DIRS = (
     "/content/drive/MyDrive/Data Science/data",
     "/content/MyDrive/MyDrive/Data Science/data",
 )
 
-_REPO_SHARD_SUFFIXES = ("-pairs", "-mined", "-filtered", "-task-instances")
+_REPO_SHARD_SUFFIXES = ("-pairs", "-mined", "-filtered", "-task-instances", "-prs")
 _PAIR_COLUMNS = [
     "query",
     "positive_id",
@@ -52,8 +55,11 @@ _COMPACT_INDEX_COLUMNS = [
     "inst_idx",
 ]
 _COMPACT_ALL_COLUMNS = ["kind", "str_val", "neg_id_idxs", "neg_code_idxs"] + _COMPACT_INDEX_COLUMNS
-_MANIFEST_STEPS = ("step5", "step6", "step7")
 _STEP1_COLUMNS = ["rank", "name", "url", "github", "stars", "pulls"]
+
+# Stage 1 pair-shard stages and their on-disk filename suffixes.
+_STAGE_SHARD_SUFFIXES = {"step5": "-pairs", "step6": "-mined", "step7": "-filtered"}
+_DRIVE_DUP_RE = re.compile(r" \(\d+\)$")
 
 
 def resolve_data_dir() -> Path:
@@ -118,25 +124,6 @@ def normalize_repo_stem(raw: str | None) -> str:
     if "/" in text:
         return text.replace("/", "__")
     return text
-
-
-def load_manifests(data_dir: Path) -> dict[str, dict]:
-    """Load the step5/6/7 gdrive manifest JSONs; raise FileNotFoundError if any is missing."""
-    data_dir = Path(data_dir)
-    manifests: dict[str, dict] = {}
-    missing: list[str] = []
-    for step in _MANIFEST_STEPS:
-        manifest_path = data_dir / f"{step}_gdrive_manifest.json"
-        if not manifest_path.exists():
-            missing.append(str(manifest_path))
-            continue
-        with open(manifest_path, encoding="utf-8") as handle:
-            manifests[step] = json.load(handle)
-    if missing:
-        raise FileNotFoundError(
-            f"Missing gdrive manifest(s) under {data_dir}: {', '.join(missing)}"
-        )
-    return manifests
 
 
 def _is_compact_schema(schema: pa.Schema) -> bool:
@@ -269,6 +256,24 @@ def _read_jsonl_records(path: Path) -> list[dict]:
     return records
 
 
+_ARROW_TRIM_BYTES = 64 * 1024 * 1024
+
+
+def _stream_budget_checkpoint(shard_index: int, max_ram_mb: int | None, stage: str) -> None:
+    """Streaming guard between shard frames: trim, then enforce the RAM cap.
+
+    Trims every ~50 shards (so freed Arrow buffers actually leave the RSS) or
+    as soon as Arrow holds more than 64 MB, then raises
+    :class:`MemoryBudgetExceeded` when the live RSS exceeds the cap — so huge
+    multi-shard loads stop cleanly instead of swapping.
+    """
+    if shard_index and shard_index % 50 == 0:
+        trim_memory()
+    if pa.total_allocated_bytes() > _ARROW_TRIM_BYTES:
+        trim_memory()
+    check_ram_budget(max_ram_mb, context=f"load {stage}")
+
+
 def _empty_stage_frame(stage: str) -> pd.DataFrame:
     if stage == "step1":
         return pd.DataFrame(columns=_STEP1_COLUMNS)
@@ -344,25 +349,33 @@ def _load_step2_frame(data_dir: Path, repos_norm: set[str] | None, max_rows: int
     return frame.head(max_rows) if max_rows else frame
 
 
-def _load_step3_frame(data_dir: Path, repos_norm: set[str] | None, max_rows: int | None) -> pd.DataFrame:
+def _load_step3_frame(
+    data_dir: Path, repos_norm: set[str] | None, max_rows: int | None, max_ram_mb: int | None = None
+) -> pd.DataFrame:
     stage_dir = data_dir / "step3_output"
     frames: list[pd.DataFrame] = []
+    shard_index = 0
     for sub_dir_name in ("tasks", "prs"):
         sub_dir = stage_dir / sub_dir_name
         if not sub_dir.exists():
             continue
-        for shard in sorted(sub_dir.glob("*.jsonl")):
+        for shard in sorted(sub_dir.glob("*.parquet")) + sorted(sub_dir.glob("*.jsonl")):
             stem = normalize_repo_stem(shard.name)
             if repos_norm and stem not in repos_norm:
                 continue
-            records = _read_jsonl_records(shard)
-            if not records:
+            if shard.suffix == ".parquet":
+                frame = _read_parquet_columns_scalar_first(shard)
+            else:
+                records = _read_jsonl_records(shard)
+                frame = pd.DataFrame(records) if records else pd.DataFrame()
+            if frame.empty:
                 continue
-            frame = pd.DataFrame(records)
             frame["repo_stem"] = stem
             if max_rows:
                 frame = frame.head(max_rows)
+            _stream_budget_checkpoint(shard_index, max_ram_mb, "step3")
             frames.append(frame)
+            shard_index += 1
     if not frames:
         return pd.DataFrame()
     return pd.concat(frames, ignore_index=True)
@@ -389,7 +402,9 @@ def _decode_step4_records(records: list[dict]) -> list[dict]:
     return rows
 
 
-def _load_step4_frame(data_dir: Path, repos_norm: set[str] | None, max_rows: int | None) -> pd.DataFrame:
+def _load_step4_frame(
+    data_dir: Path, repos_norm: set[str] | None, max_rows: int | None, max_ram_mb: int | None = None
+) -> pd.DataFrame:
     stage_dir = data_dir / "step4_output"
     shards: list[tuple[Path, str]] = [
         (shard, normalize_repo_stem(shard.name))
@@ -406,7 +421,7 @@ def _load_step4_frame(data_dir: Path, repos_norm: set[str] | None, max_rows: int
             stem = normalize_repo_stem(owner_repo) if owner_repo else normalize_repo_stem(shard.name)
             shards.append((shard, stem))
     frames: list[pd.DataFrame] = []
-    for shard, stem in shards:
+    for shard_index, (shard, stem) in enumerate(shards):
         if repos_norm and stem not in repos_norm:
             continue
         if shard.suffix == ".parquet":
@@ -414,12 +429,14 @@ def _load_step4_frame(data_dir: Path, repos_norm: set[str] | None, max_rows: int
         else:
             records = _read_jsonl_records(shard)
         rows = _decode_step4_records(records)
+        del records
         if not rows:
             continue
         frame = pd.DataFrame(rows)
         frame["repo_stem"] = stem
         if max_rows:
             frame = frame.head(max_rows)
+        _stream_budget_checkpoint(shard_index, max_ram_mb, "step4")
         frames.append(frame)
     if not frames:
         return pd.DataFrame()
@@ -432,26 +449,29 @@ def _load_step5_frame(
     max_rows: int | None,
     decode_step5: bool,
     include_nested: bool,
+    max_ram_mb: int | None = None,
 ) -> pd.DataFrame:
     stage_dir = data_dir / "step5_output"
     frames: list[pd.DataFrame] = []
-    for shard in sorted(stage_dir.glob("*-pairs.parquet")):
+    for shard_index, shard in enumerate(sorted(stage_dir.glob("*-pairs.parquet"))):
         stem = normalize_repo_stem(shard.name)
         if repos_norm and stem not in repos_norm:
             continue
         if not decode_step5:
             frame = _read_parquet_columns_scalar_first(shard, include_nested=include_nested)
-        elif step5_codec is not None:
+        elif step5_codec is not None and _is_compact_schema(pq.read_schema(str(shard))):
             table = step5_codec.decode_compact_table(str(shard))
             frame = (
                 _empty_stage_frame("step5")
                 if table.num_rows == 0
                 else table.combine_chunks().to_pandas()
             )
+            del table
         else:
             frame = decode_step5_compact_fallback(shard)
         if max_rows:
             frame = frame.head(max_rows)
+        _stream_budget_checkpoint(shard_index, max_ram_mb, "step5")
         frames.append(frame)
     if not frames:
         return _empty_stage_frame("step5")
@@ -465,10 +485,11 @@ def _load_step6_7_frame(
     columns: Sequence[str] | None,
     max_rows: int | None,
     include_nested: bool,
+    max_ram_mb: int | None = None,
 ) -> pd.DataFrame:
     stage_dir = data_dir / f"{stage}_output"
     frames: list[pd.DataFrame] = []
-    for shard in sorted(stage_dir.glob("*.parquet")):
+    for shard_index, shard in enumerate(sorted(stage_dir.glob("*.parquet"))):
         stem = normalize_repo_stem(shard.name)
         if repos_norm and stem not in repos_norm:
             continue
@@ -477,6 +498,7 @@ def _load_step6_7_frame(
         )
         if max_rows:
             frame = frame.head(max_rows)
+        _stream_budget_checkpoint(shard_index, max_ram_mb, stage)
         frames.append(frame)
     if not frames:
         return pd.DataFrame()
@@ -491,13 +513,17 @@ def load_stage_data(
     max_rows_per_repo: int | None = None,
     decode_step5: bool = True,
     include_nested: bool = False,
+    max_ram_mb: int | None = None,
 ) -> pd.DataFrame:
     """Load one pipeline stage as a DataFrame, optionally subset to ``repos``.
 
     Step 1 stays unfiltered (whole-corpus ranking); step 2 filters rows by repo
     stem; steps 3-7 filter per-repository shard files. Absent stage directories
     warn and return an empty frame so any stage can be analyzed over a partial
-    ``data/`` checkout.
+    ``data/`` checkout. During multi-shard loads the live RSS is checked against
+    the RAM cap (``max_ram_mb``, else ``EDA_MAX_RAM_MB`` / the configured cap /
+    the 1,536 MB default) before every appended frame and :class:`MemoryBudgetExceeded`
+    is raised past it, after a best-effort trim.
     """
     data_dir = Path(data_dir)
     stage = str(stage)
@@ -514,240 +540,442 @@ def load_stage_data(
     if stage == "step2":
         return _load_step2_frame(data_dir, repos_norm, max_rows_per_repo)
     if stage == "step3":
-        return _load_step3_frame(data_dir, repos_norm, max_rows_per_repo)
+        return _load_step3_frame(data_dir, repos_norm, max_rows_per_repo, max_ram_mb)
     if stage == "step4":
-        return _load_step4_frame(data_dir, repos_norm, max_rows_per_repo)
+        return _load_step4_frame(data_dir, repos_norm, max_rows_per_repo, max_ram_mb)
     if stage == "step5":
         return _load_step5_frame(
-            data_dir, repos_norm, max_rows_per_repo, decode_step5, include_nested
+            data_dir, repos_norm, max_rows_per_repo, decode_step5, include_nested, max_ram_mb
         )
     return _load_step6_7_frame(
-        data_dir, stage, repos_norm, columns, max_rows_per_repo, include_nested
+        data_dir, stage, repos_norm, columns, max_rows_per_repo, include_nested, max_ram_mb
     )
 
 
-def _manifest_repo_items(manifest: dict) -> list[tuple[str, dict]]:
-    if not isinstance(manifest, dict):
-        return []
-    repos = manifest.get("repos")
-    if isinstance(repos, dict):
-        return list(repos.items())
-    if isinstance(repos, list):
-        items: list[tuple[str, dict]] = []
-        for entry in repos:
-            if isinstance(entry, dict):
-                name = entry.get("repo") or entry.get("repo_stem") or ""
-                items.append((str(name), entry))
-        return items
-    return []
+def _kind_bounds(parquet_file: pq.ParquetFile, rg_idx: int, kind_col_idx: int) -> tuple[int | None, int | None]:
+    """Min/max of the ``kind`` column for one row group (statistics fast path)."""
+    col_meta = parquet_file.metadata.row_group(rg_idx).column(kind_col_idx)
+    stats = col_meta.statistics if col_meta.is_stats_set else None
+    if stats is not None and stats.has_min_max:
+        return stats.min, stats.max
+    kind_col = parquet_file.read_row_group(rg_idx, columns=["kind"])["kind"]
+    return pc.min(kind_col).as_py(), pc.max(kind_col).as_py()
 
 
-def _entry_count(entry: dict | None, keys: tuple[str, ...], default: int = 0) -> int:
-    if not isinstance(entry, dict):
-        return default
-    for key in keys:
-        value = entry.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return int(value)
-    return default
+def _count_compact_pairs(parquet_file: pq.ParquetFile) -> tuple[int, int]:
+    """Count pair rows and distinct instances in a compact step5 shard.
 
-
-def _stale_header_total(manifest: dict) -> object:
-    if not isinstance(manifest, dict):
-        return None
-    for key in ("total_instances_mined", "total_instances_filtered", "total_instances"):
-        if key in manifest:
-            return manifest[key]
-    return None
-
-
-def summarize_manifests(m5: dict, m6: dict, m7: dict) -> dict:
-    """Aggregate the step5/6/7 manifests per repository.
-
-    Top-level manifest totals can be stale after interrupted uploads, so every
-    count here is recomputed from the per-repository entries. Returns step-level
-    counts, the tiny/mega repositories excluded from step6, and attrition
-    metrics between consecutive stages.
+    Pair rows are the ``kind == 2`` records. Pure-pair row groups (``kind``
+    min == max == 2) are counted from row-group metadata alone; mixed row
+    groups are filtered on ``kind``. Distinct instances are the distinct
+    ``inst_idx`` dictionary indices of the pair rows, accumulated per row
+    group via ``pc.unique`` — each row group's Arrow object is released
+    immediately so 22k-shard scans never accumulate instance arrays.
     """
-    items5 = _manifest_repo_items(m5)
-    items6 = _manifest_repo_items(m6)
-    items7 = _manifest_repo_items(m7)
-    tasks5 = {name: _entry_count(entry, ("task_count", "num_tasks")) for name, entry in items5}
-    instance_keys = ("instances_count", "num_instances", "instances")
-    instances6 = {name: _entry_count(entry, instance_keys) for name, entry in items6}
-    instances7 = {name: _entry_count(entry, instance_keys) for name, entry in items7}
-
-    step5_summary = {
-        "repo_count": len(items5),
-        "total_tasks": sum(tasks5.values()),
-        "repos_with_tasks": sum(1 for count in tasks5.values() if count > 0),
-        "repos_zero_tasks": sum(1 for count in tasks5.values() if count == 0),
-    }
-    step6_summary = {
-        "repo_count": len(items6),
-        "total_instances": sum(instances6.values()),
-        "repos_with_instances": sum(1 for count in instances6.values() if count > 0),
-        "repos_zero_instances": sum(1 for count in instances6.values() if count == 0),
-        "stale_top_level_total_instances": _stale_header_total(m6),
-    }
-    step7_summary = {
-        "repo_count": len(items7),
-        "total_instances": sum(instances7.values()),
-        "repos_with_instances": sum(1 for count in instances7.values() if count > 0),
-        "repos_zero_instances": sum(1 for count in instances7.values() if count == 0),
-        "stale_top_level_total_instances": _stale_header_total(m7),
-    }
-
-    names5, names6, names7 = set(tasks5), set(instances6), set(instances7)
-    sizes5 = {name: _entry_count(entry, ("size_bytes",)) for name, entry in items5}
-    tiny, mega, other = [], [], []
-    for name in sorted(names5 - names6):
-        size = sizes5.get(name, 0)
-        if size < TINY_EXCLUDE_MAX_BYTES:
-            tiny.append(name)
-        elif size >= MEGA_EXCLUDE_MIN_BYTES:
-            mega.append(name)
+    metadata = parquet_file.metadata
+    kind_col_idx = parquet_file.schema_arrow.get_field_index("kind")
+    pairs = 0
+    seen_inst: set[int] = set()
+    for rg in range(metadata.num_row_groups):
+        kmin, kmax = _kind_bounds(parquet_file, rg, kind_col_idx)
+        if kmin is None and kmax is None:
+            continue  # all-null kind column: no pair rows
+        if kmin == 2 and kmax == 2:
+            pairs += metadata.row_group(rg).num_rows
+            inst_idx = pc.cast(
+                parquet_file.read_row_group(rg, columns=["inst_idx"])["inst_idx"], pa.int64()
+            )
+            seen_inst.update(v for v in pc.unique(inst_idx).to_pylist() if v is not None)
+            del inst_idx
         else:
-            other.append(name)
-    excluded = {
-        "count": len(tiny) + len(mega) + len(other),
-        "tiny": sorted(tiny),
-        "mega": sorted(mega),
-        "other": sorted(other),
-    }
-
-    total6 = step6_summary["total_instances"]
-    total7 = step7_summary["total_instances"]
-    attrition = {
-        "step5_to_step6_repo_loss": len(names5 - names6),
-        "step6_to_step7_repo_loss": len(names6 - names7),
-        "step6_to_step7_instance_retention_pct": (100.0 * total7 / total6) if total6 else 0.0,
-    }
-    return {
-        "step5": step5_summary,
-        "step6": step6_summary,
-        "step7": step7_summary,
-        "excluded_from_step6": excluded,
-        "attrition": attrition,
-    }
+            mixed = parquet_file.read_row_group(rg, columns=["kind", "inst_idx"])
+            mask = pc.equal(mixed["kind"], pa.scalar(2, type=mixed["kind"].type))
+            n = int(pc.sum(pc.cast(mask, pa.int64())).as_py() or 0)
+            if n:
+                pairs += n
+                filtered = pc.cast(mixed["inst_idx"].filter(mask), pa.int64())
+                seen_inst.update(v for v in pc.unique(filtered).to_pylist() if v is not None)
+                del filtered
+            del mixed, mask
+    return pairs, len(seen_inst)
 
 
-def format_corpus_summary_table(summary: dict) -> pd.DataFrame:
-    """Render a :func:`summarize_manifests` summary as a readable long-format table."""
-    step5, step6, step7 = summary.get("step5", {}), summary.get("step6", {}), summary.get("step7", {})
-    excluded = summary.get("excluded_from_step6", {})
-    attrition = summary.get("attrition", {})
-    rows: list[tuple[str, str, object]] = [
-        ("step5 — task mining", "repositories in manifest", step5.get("repo_count", 0)),
-        ("step5 — task mining", "repos with >= 1 task", step5.get("repos_with_tasks", 0)),
-        ("step5 — task mining", "repos with 0 tasks", step5.get("repos_zero_tasks", 0)),
-        ("step5 — task mining", "total tasks mined", step5.get("total_tasks", 0)),
-        ("step6 — mined instances", "repositories in manifest", step6.get("repo_count", 0)),
-        ("step6 — mined instances", "repos with >= 1 instance", step6.get("repos_with_instances", 0)),
-        ("step6 — mined instances", "repos with 0 instances", step6.get("repos_zero_instances", 0)),
-        ("step6 — mined instances", "total instances", step6.get("total_instances", 0)),
-        ("step7 — filtered instances", "repositories in manifest", step7.get("repo_count", 0)),
-        ("step7 — filtered instances", "repos with >= 1 instance", step7.get("repos_with_instances", 0)),
-        ("step7 — filtered instances", "repos with 0 instances", step7.get("repos_zero_instances", 0)),
-        ("step7 — filtered instances", "total instances", step7.get("total_instances", 0)),
-        ("step6 exclusions", "repos excluded from step6", excluded.get("count", 0)),
-        ("step6 exclusions", "tiny (< 1 MiB)", len(excluded.get("tiny", []))),
-        ("step6 exclusions", "mega (>= 1 GiB)", len(excluded.get("mega", []))),
-        ("step6 exclusions", "other", len(excluded.get("other", []))),
-        ("attrition", "repos lost step5 -> step6", attrition.get("step5_to_step6_repo_loss", 0)),
-        ("attrition", "repos lost step6 -> step7", attrition.get("step6_to_step7_repo_loss", 0)),
-        (
-            "attrition",
-            "instance retention step6 -> step7 (%)",
-            round(float(attrition.get("step6_to_step7_instance_retention_pct", 0.0)), 1),
-        ),
-    ]
+def _count_shard_pairs(path: Path) -> tuple[int, int]:
+    """Return ``(pairs, distinct_instances)`` for one step5/6/7 pair shard.
+
+    Compact step5 shards are counted via the ``kind`` row-group layout; plain
+    (unpacked) shards report ``num_rows`` pairs and stream ``instance_id`` in
+    8 KiB-row batches into a set of seen ids (every batch is released
+    immediately, so whole repo columns are never loaded at once). Empty shards
+    report ``(0, 0)``.
+    """
+    parquet_file = pq.ParquetFile(str(path))
+    metadata = parquet_file.metadata
+    if metadata.num_rows == 0:
+        return 0, 0
+    schema = parquet_file.schema_arrow
+    if _is_compact_schema(schema):
+        return _count_compact_pairs(parquet_file)
+    pairs = int(metadata.num_rows)
+    distinct = 0
+    if "instance_id" in schema.names:
+        seen_ids: set[str] = set()
+        for batch in parquet_file.iter_batches(batch_size=8192, columns=["instance_id"]):
+            seen_ids.update(v for v in pc.unique(batch["instance_id"]).to_pylist() if v is not None)
+            del batch
+        distinct = len(seen_ids)
+    return pairs, distinct
+
+
+def scan_stage_shards(data_dir: Path, stage: str, max_ram_mb: int | None = None) -> pd.DataFrame:
+    """Scan one pair-shard stage (step5/6/7) directly from disk.
+
+    Returns one row per canonical repository shard with columns ``repo_stem``,
+    ``size_bytes``, ``pairs``, and ``distinct_instances``. Drive upload
+    duplicates (``name (N).parquet``) are ignored whenever the canonical shard
+    exists (one duplicate copy is used as fallback only when the canonical
+    shard is missing — duplicates are never summed onto a canonical scan), and
+    non-parquet strays (``.zip``, ``.jsonl``, ...) are ignored. A missing stage
+    directory yields an empty frame so partial ``data/`` trees work cleanly.
+
+    The RAM cap is installed at scan entry via :func:`configure_memory_cap`
+    (``max_ram_mb`` argument, else ``EDA_MAX_RAM_MB`` / the 1,536 MB default);
+    every 200 shards freed memory is trimmed and the live RSS is checked
+    against the cap, raising :class:`MemoryBudgetExceeded` past it.
+    """
+    if stage not in _STAGE_SHARD_SUFFIXES:
+        raise ValueError(f"Unknown stage '{stage}'; expected one of {sorted(_STAGE_SHARD_SUFFIXES)}")
+    stage_dir = Path(data_dir) / f"{stage}_output"
+    scan_columns = ["repo_stem", "size_bytes", "pairs", "distinct_instances"]
+    if not stage_dir.is_dir():
+        return pd.DataFrame(columns=scan_columns)
+    cap = configure_memory_cap(max_ram_mb)
+    suffix = _STAGE_SHARD_SUFFIXES[stage]
+    canonical: dict[str, Path] = {}
+    dup_copies: dict[str, list[Path]] = {}
+    for path in sorted(stage_dir.iterdir()):
+        if not path.is_file() or path.suffix != ".parquet":
+            continue
+        stem = path.stem
+        dup_match = _DRIVE_DUP_RE.search(stem)
+        base_stem = stem[: dup_match.start()] if dup_match else stem
+        if not base_stem.endswith(suffix) or len(base_stem) <= len(suffix):
+            continue
+        # normalize_repo_stem strips shard suffixes only in the presence of an
+        # extension, so re-attach one before normalizing.
+        repo_stem = normalize_repo_stem(base_stem + ".parquet")
+        if not repo_stem:
+            continue
+        if dup_match:
+            dup_copies.setdefault(repo_stem, []).append(path)
+        else:
+            canonical[repo_stem] = path
+    rows: list[dict] = []
+    shard_keys = sorted(set(canonical) | set(dup_copies))
+    for shard_count, repo_stem in enumerate(shard_keys):
+        # Never sum a duplicate onto the canonical shard's counts: the copies
+        # are byte-identical Drive uploads of the same scan.
+        paths = [canonical[repo_stem]] if repo_stem in canonical else dup_copies[repo_stem][:1]
+        pairs = 0
+        distinct = 0
+        for shard_path in paths:
+            shard_pairs, shard_distinct = _count_shard_pairs(shard_path)
+            pairs += shard_pairs
+            distinct += shard_distinct
+        size_bytes = sum(path.stat().st_size for path in paths)
+        rows.append(
+            {
+                "repo_stem": repo_stem,
+                "size_bytes": size_bytes,
+                "pairs": pairs,
+                "distinct_instances": distinct,
+            }
+        )
+        if (shard_count + 1) % 200 == 0:
+            trim_memory()
+            check_ram_budget(cap, context=f"scan {stage}")
+    return pd.DataFrame(rows, columns=scan_columns)
+
+
+def scan_upstream_stage_counts(data_dir: Path, max_ram_mb: int | None = None) -> pd.DataFrame:
+    """Count upstream (steps 1-4) corpus inputs directly from disk.
+
+    Returns a long-format frame with columns ``stage``, ``metric``, ``value``.
+    Missing stage directories are skipped silently so partial ``data/`` trees
+    work cleanly. During the step3/step4 shard-metadata scans, freed memory is
+    trimmed every 200 shards and the live RSS is checked against the RAM cap
+    (``max_ram_mb``, else ``EDA_MAX_RAM_MB`` / the configured cap / the
+    1,536 MB default).
+    """
+    data_dir = Path(data_dir)
+    cap = get_active_ram_cap_mb(max_ram_mb)
+    rows: list[dict] = []
+
+    def _sum_shard_rows(paths: list[Path], stage: str) -> int:
+        total = 0
+        for shard_index, path in enumerate(paths):
+            total += pq.read_metadata(str(path)).num_rows
+            if (shard_index + 1) % 200 == 0:
+                trim_memory()
+                check_ram_budget(cap, context=f"scan {stage}")
+        return total
+
+    step1_path = data_dir / "step1_output" / "pypi_rankings.jsonl"
+    if step1_path.exists():
+        with open(step1_path, encoding="utf-8") as handle:
+            packages = sum(1 for line in handle if line.strip())
+        rows.append({"stage": "step1", "metric": "packages ranked", "value": packages})
+
+    step2_path = data_dir / "step2_output" / "valid_top_pypi_gitrepos.jsonl"
+    if step2_path.exists():
+        with open(step2_path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if isinstance(payload, dict):
+            payload = payload.get("repos") or payload.get("owner_repos") or []
+        if not isinstance(payload, list):
+            payload = [payload]
+        rows.append({"stage": "step2", "metric": "valid github repos", "value": len(payload)})
+
+    tasks_dir = data_dir / "step3_output" / "tasks"
+    if tasks_dir.is_dir():
+        shards = sorted(tasks_dir.glob("*-task-instances.parquet"))
+        rows.append({"stage": "step3", "metric": "task-instance shards", "value": len(shards)})
+        rows.append(
+            {
+                "stage": "step3",
+                "metric": "task-instance rows",
+                "value": _sum_shard_rows(shards, "step3"),
+            }
+        )
+    prs_dir = data_dir / "step3_output" / "prs"
+    if prs_dir.is_dir():
+        pr_shards = sorted(prs_dir.glob("*-prs.parquet"))
+        rows.append({"stage": "step3", "metric": "PR shards", "value": len(pr_shards)})
+        rows.append(
+            {
+                "stage": "step3",
+                "metric": "PR rows",
+                "value": _sum_shard_rows(pr_shards, "step3"),
+            }
+        )
+
+    step4_tasks = data_dir / "step4_output" / "tasks"
+    if step4_tasks.is_dir():
+        part_files = sorted(step4_tasks.rglob("part-*.parquet"))
+        repo_dirs = {path.parent for path in part_files}
+        rows.append({"stage": "step4", "metric": "repos with task instances", "value": len(repo_dirs)})
+        rows.append(
+            {
+                "stage": "step4",
+                "metric": "task-instance rows",
+                "value": _sum_shard_rows(part_files, "step4"),
+            }
+        )
     return pd.DataFrame(rows, columns=["stage", "metric", "value"])
 
 
-def assign_repo_tier(task_count: int) -> str:
-    """Bucket a per-repository instance count into zero/small/medium/large/heavy."""
-    if task_count <= 0:
+def assign_repo_tier(pair_count: int) -> str:
+    """Bucket a per-repository pair count into zero/small/medium/large/heavy."""
+    if pair_count <= 0:
         return "zero"
-    if task_count <= 5:
+    if pair_count <= 5:
         return "small"
-    if task_count <= 30:
+    if pair_count <= 30:
         return "medium"
-    if task_count <= 100:
+    if pair_count <= 100:
         return "large"
     return "heavy"
 
 
 _FUNNEL_COLUMNS = [
     "repo_stem",
-    "step5_task_count",
     "step5_size_bytes",
-    "step6_instances",
-    "step7_instances",
+    "step6_size_bytes",
+    "step7_size_bytes",
+    "step5_pairs",
+    "step5_distinct_instances",
+    "step6_pairs",
+    "step6_distinct_instances",
+    "step7_pairs",
+    "step7_distinct_instances",
     "in_step5",
     "in_step6",
     "in_step7",
-    "excluded_from_step6",
-    "excluded_reason",
+    "dropped_after_step5",
     "repo_tier",
 ]
 
 
-def build_stage1_repo_funnel(data_dir: Path) -> tuple[pd.DataFrame, dict]:
-    """Build the per-repository step5 -> step6 -> step7 funnel from the gdrive manifests.
-
-    Returns one row per repository in the manifest union (with stage membership
-    flags, exclusion reasons, and a size tier) plus the aggregate
-    :func:`summarize_manifests` summary.
-    """
-    manifests = load_manifests(data_dir)
-    items5 = dict(_manifest_repo_items(manifests["step5"]))
-    items6 = dict(_manifest_repo_items(manifests["step6"]))
-    items7 = dict(_manifest_repo_items(manifests["step7"]))
-
-    repo_names = list(items5)
-    repo_names += [name for name in items6 if name not in items5]
-    repo_names += [name for name in items7 if name not in items5 and name not in items6]
-
+def _build_funnel_frame(data_dir: Path, max_ram_mb: int | None = None) -> pd.DataFrame:
+    scans = {
+        step: scan_stage_shards(data_dir, step, max_ram_mb=max_ram_mb)
+        for step in _STAGE_SHARD_SUFFIXES
+    }
+    repo_order: list[str] = []
+    seen: set[str] = set()
+    for step in _STAGE_SHARD_SUFFIXES:
+        for stem in scans[step]["repo_stem"]:
+            if stem not in seen:
+                seen.add(stem)
+                repo_order.append(str(stem))
+    indexed = {step: frame.set_index("repo_stem") for step, frame in scans.items() if len(frame)}
     rows: list[dict] = []
-    for name in repo_names:
-        entry5 = items5.get(name)
-        entry6 = items6.get(name)
-        entry7 = items7.get(name)
-        in_step5 = entry5 is not None
-        in_step6 = entry6 is not None
-        in_step7 = entry7 is not None
-        size5 = _entry_count(entry5, ("size_bytes",))
-        instances6 = _entry_count(entry6, ("instances_count", "num_instances", "instances"))
-        excluded_from_step6 = in_step5 and not in_step6
-        if excluded_from_step6:
-            if size5 < TINY_EXCLUDE_MAX_BYTES:
-                excluded_reason = "tiny_or_non_python"
-            elif size5 >= MEGA_EXCLUDE_MIN_BYTES:
-                excluded_reason = "mega_repo"
-            else:
-                excluded_reason = "other"
-        else:
-            excluded_reason = None
-        rows.append(
-            {
-                "repo_stem": name,
-                "step5_task_count": _entry_count(entry5, ("task_count", "num_tasks")),
-                "step5_size_bytes": size5,
-                "step6_instances": instances6,
-                "step7_instances": _entry_count(entry7, ("instances_count", "num_instances", "instances")),
-                "in_step5": in_step5,
-                "in_step6": in_step6,
-                "in_step7": in_step7,
-                "excluded_from_step6": excluded_from_step6,
-                "excluded_reason": excluded_reason,
-                "repo_tier": assign_repo_tier(instances6),
-            }
+    for stem in repo_order:
+        row: dict = {"repo_stem": stem}
+        for step in _STAGE_SHARD_SUFFIXES:
+            scan = indexed.get(step)
+            present = scan is not None and stem in scan.index
+            row[f"{step}_size_bytes"] = int(scan.at[stem, "size_bytes"]) if present else 0
+            row[f"{step}_pairs"] = int(scan.at[stem, "pairs"]) if present else 0
+            row[f"{step}_distinct_instances"] = int(scan.at[stem, "distinct_instances"]) if present else 0
+            row[f"in_{step}"] = bool(present)
+        row["dropped_after_step5"] = row["in_step5"] and not row["in_step6"]
+        row["repo_tier"] = assign_repo_tier(row["step6_pairs"])
+        rows.append(row)
+    return pd.DataFrame(rows, columns=_FUNNEL_COLUMNS)
+
+
+def build_stage1_repo_funnel(
+    data_dir: Path,
+    cache_dir: Path | None = None,
+    force: bool = False,
+    max_ram_mb: int | None = None,
+) -> tuple[pd.DataFrame, dict]:
+    """Build the per-repository step5 -> step6 -> step7 funnel from disk shards.
+
+    Every count is computed by :func:`scan_stage_shards` over the local
+    ``step5_output`` / ``step6_output`` / ``step7_output`` Parquet shards — no
+    manifests are read. When ``cache_dir`` is given, the funnel frame is cached
+    as ``stage1_repo_funnel.parquet`` via :func:`load_or_compute_stage`
+    (pass ``force=True`` to rescan). ``max_ram_mb`` (else ``EDA_MAX_RAM_MB`` /
+    the 1,536 MB default) is forwarded to the shard scans on cache misses.
+    Raises FileNotFoundError only when none of the three stage directories
+    exist under ``data_dir``.
+    """
+    data_dir = Path(data_dir)
+    stage_dirs = [data_dir / f"{step}_output" for step in _STAGE_SHARD_SUFFIXES]
+    if not any(stage_dir.is_dir() for stage_dir in stage_dirs):
+        raise FileNotFoundError(
+            f"None of step5_output/step6_output/step7_output exist under {data_dir}"
         )
 
-    funnel_df = pd.DataFrame(rows, columns=_FUNNEL_COLUMNS)
-    summary = summarize_manifests(manifests["step5"], manifests["step6"], manifests["step7"])
+    def _compute() -> pd.DataFrame:
+        return _build_funnel_frame(data_dir, max_ram_mb=max_ram_mb)
+
+    if cache_dir is not None:
+        funnel_df = load_or_compute_stage(
+            Path(cache_dir) / "stage1_repo_funnel.parquet", force=force, compute_fn=_compute
+        )
+    else:
+        funnel_df = _compute()
+    summary = summarize_corpus_funnel(funnel_df)
     return funnel_df, summary
+
+
+def summarize_corpus_funnel(funnel_df: pd.DataFrame, upstream_df: pd.DataFrame | None = None) -> dict:
+    """Aggregate the scanned funnel frame into step-level counts and attrition.
+
+    Everything is computed strictly from ``funnel_df`` (per-repository shard
+    scan results) plus, optionally, the upstream counts frame from
+    :func:`scan_upstream_stage_counts`.
+    """
+    funnel_df = pd.DataFrame(funnel_df)
+    summary: dict = {}
+    has_rows = len(funnel_df) > 0
+    for step in _STAGE_SHARD_SUFFIXES:
+        pairs_col = f"{step}_pairs"
+        inst_col = f"{step}_distinct_instances"
+        in_col = f"in_{step}"
+        if pairs_col in funnel_df.columns and has_rows:
+            if in_col in funnel_df.columns:
+                sub = funnel_df[funnel_df[in_col].astype(bool)]
+            else:
+                sub = funnel_df
+            pairs = pd.to_numeric(sub[pairs_col], errors="coerce").fillna(0)
+            instances = pd.to_numeric(sub[inst_col], errors="coerce").fillna(0)
+            summary[step] = {
+                "shards": int(len(sub)),
+                "repos_with_pairs": int((pairs > 0).sum()),
+                "repos_zero_pairs": int((pairs == 0).sum()),
+                "total_pairs": int(pairs.sum()),
+                "total_distinct_instances": int(instances.sum()),
+            }
+        else:
+            summary[step] = {
+                "shards": 0,
+                "repos_with_pairs": 0,
+                "repos_zero_pairs": 0,
+                "total_pairs": 0,
+                "total_distinct_instances": 0,
+            }
+    total5 = summary["step5"]["total_pairs"]
+    total6 = summary["step6"]["total_pairs"]
+    total7 = summary["step7"]["total_pairs"]
+    inst6 = summary["step6"]["total_distinct_instances"]
+    inst7 = summary["step7"]["total_distinct_instances"]
+    has_membership = {"in_step5", "in_step6", "in_step7"}.issubset(funnel_df.columns)
+    if has_membership and len(funnel_df):
+        dropped = funnel_df[funnel_df["in_step5"] & ~funnel_df["in_step6"]]
+        lost67 = funnel_df[funnel_df["in_step6"] & ~funnel_df["in_step7"]]
+    else:
+        dropped = funnel_df.iloc[0:0]
+        lost67 = funnel_df.iloc[0:0]
+    summary["attrition"] = {
+        "repos_dropped_step5_to_step6": int(len(dropped)),
+        "repos_dropped_step5_to_step6_names": sorted(str(s) for s in dropped.get("repo_stem", pd.Series(dtype=object))),
+        "repos_lost_step6_to_step7": int(len(lost67)),
+        "pair_retention_pct_step5_to_step6": round(100.0 * total6 / total5, 1) if total5 else 0.0,
+        "pair_retention_pct_step6_to_step7": round(100.0 * total7 / total6, 1) if total6 else 0.0,
+        "instance_retention_pct_step6_to_step7": round(100.0 * inst7 / inst6, 1) if inst6 else 0.0,
+    }
+    if upstream_df is not None and len(upstream_df):
+        summary["upstream"] = [
+            {"stage": str(row["stage"]), "metric": str(row["metric"]), "value": int(row["value"])}
+            for _, row in pd.DataFrame(upstream_df).iterrows()
+        ]
+    return summary
+
+
+def format_corpus_summary_table(summary: dict) -> pd.DataFrame:
+    """Render a :func:`summarize_corpus_funnel` summary as a readable long-format table."""
+    rows: list[tuple[str, str, object]] = []
+    stage_labels = (
+        ("step5", "step5 — pair mining"),
+        ("step6", "step6 — mined instances"),
+        ("step7", "step7 — filtered instances"),
+    )
+    for step, label in stage_labels:
+        stats = summary.get(step, {})
+        rows += [
+            (label, "repo shards", stats.get("shards", 0)),
+            (label, "repos with >= 1 pair", stats.get("repos_with_pairs", 0)),
+            (label, "repos with 0 pairs", stats.get("repos_zero_pairs", 0)),
+            (label, "total pairs", stats.get("total_pairs", 0)),
+            (label, "total distinct instances", stats.get("total_distinct_instances", 0)),
+        ]
+    for entry in summary.get("upstream", []):
+        rows.append((f"{entry['stage']} — upstream input", entry["metric"], entry["value"]))
+    attrition = summary.get("attrition", {})
+    rows += [
+        ("attrition", "repos dropped step5 -> step6", attrition.get("repos_dropped_step5_to_step6", 0)),
+        ("attrition", "repos lost step6 -> step7", attrition.get("repos_lost_step6_to_step7", 0)),
+        (
+            "attrition",
+            "pair retention step5 -> step6 (%)",
+            attrition.get("pair_retention_pct_step5_to_step6", 0.0),
+        ),
+        (
+            "attrition",
+            "pair retention step6 -> step7 (%)",
+            attrition.get("pair_retention_pct_step6_to_step7", 0.0),
+        ),
+        (
+            "attrition",
+            "distinct-instance retention step6 -> step7 (%)",
+            attrition.get("instance_retention_pct_step6_to_step7", 0.0),
+        ),
+    ]
+    return pd.DataFrame(rows, columns=["stage", "metric", "value"])
 
 
 def load_or_compute_stage(

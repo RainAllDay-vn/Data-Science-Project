@@ -42,6 +42,12 @@ for arg in "$@"; do
     fi
 done
 
+# Strict RAM cap + heap trimming for the JupyterLab kernel and its children:
+# EDA_MAX_RAM_MB feeds eda_helpers.memory (default 1,536 MB); MALLOC_TRIM_THRESHOLD_
+# (128 MiB, in KiB) makes glibc return freed arenas to the OS instead of hoarding them.
+export EDA_MAX_RAM_MB="${EDA_MAX_RAM_MB:-1536}"
+export MALLOC_TRIM_THRESHOLD_=131072
+
 "$VENV_PY" "$REPO_ROOT/notebooks/nb_sync.py" sync "$NOTEBOOK_PY"
 
 WATCH_PID=""

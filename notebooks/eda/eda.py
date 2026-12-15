@@ -14,8 +14,9 @@
 #
 # 1. **Setup & Data Discovery** — locate the local `data/` tree and
 #    import the shared helpers from `notebooks/eda/eda_helpers/`.
-# 2. **Pipeline Corpus Overview & Data Quality** — corpus funnel
-#    from the step5/6/7 manifests, plus a schema/quality profile of a sample shard.
+# 2. **Pipeline Corpus Overview & Data Quality** — corpus funnel scanned
+#    directly from the local step5/6/7 Parquet shards, plus a schema/quality
+#    profile of a sample shard.
 # 3. **Repository Attrition, Tiers & Distribution Skew** — how many
 #    repositories survive each stage, their size tiers, and how extremely
 #    skewed the per-repository counts are.
@@ -65,15 +66,17 @@ from eda_helpers import (
     apply_eda_theme,
     build_stage1_repo_funnel,
     compute_gini,
+    configure_memory_cap,
     format_corpus_summary_table,
     format_scope_banner,
-    load_manifests,
+    get_process_rss_mb,
     load_or_compute_stage,
     load_stage_data,
     make_stage1_charts,
     normalize_repo_stem,
+    scan_upstream_stage_counts,
+    summarize_corpus_funnel,
     summarize_distribution,
-    summarize_manifests,
     summarize_table_quality,
 )
 
@@ -84,6 +87,9 @@ print(f"DATA_DIR       -> {DATA_DIR}")
 print(f"EDA_CACHE_DIR  -> {EDA_CACHE_DIR}")
 print(f"CHART_DIR      -> {CHART_DIR}")
 print(f"SELECTED_REPOS -> {SELECTED_REPOS}")
+RAM_CAP_MB = configure_memory_cap()
+print(f"RAM cap        -> {RAM_CAP_MB:,} MB (override via the EDA_MAX_RAM_MB env var)")
+print(f"RSS now        -> {get_process_rss_mb():.0f} MB")
 
 # %% [markdown id=e5f6a7b8]
 # ## 2. Pipeline Corpus Overview & Data Quality
@@ -91,28 +97,37 @@ print(f"SELECTED_REPOS -> {SELECTED_REPOS}")
 # The pipeline has seven stages: PyPI package ranking (step 1), GitHub repo
 # filtering (step 2), PR/issue scraping into tasks (step 3), task-instance
 # assembly with patches (step 4), per-repository function-level pair mining
-# with hard negatives (step 5), instance mining (step 6), and final filtering
-# and deduplication (step 7).
+# with hard negatives (step 5), instance expansion (step 6), and final
+# filtering (step 7).
 #
-# Counts are aggregated from the **per-repository entries** of the step5/6/7
-# gdrive manifests rather than their top-level totals, which can be stale
-# after interrupted uploads. The resulting funnel is cached under
-# `EDA_CACHE_DIR` so re-runs are cheap.
+# Every count below is computed **directly from the local stage outputs**: each
+# `*-pairs.parquet`, `*-mined.parquet`, and `*-filtered.parquet` shard is
+# scanned for its pair rows and distinct `instance_id`s (row-group statistics
+# for the compact step5 codec, `count_distinct` for the plain shards). The
+# scan results are cached as Parquet under `EDA_CACHE_DIR` so re-runs are
+# cheap. The gdrive upload manifests are **not** used anywhere: their
+# top-level totals went stale after interrupted uploads and their per-repo
+# entries drifted from the shards actually on disk, so the shards themselves
+# are the single source of truth.
 
 # %% [code id=f6a7b8c9]
 funnel_cache = EDA_CACHE_DIR / "stage1_repo_funnel.parquet"
-funnel_df = load_or_compute_stage(
-    funnel_cache,
-    compute_fn=lambda: build_stage1_repo_funnel(DATA_DIR)[0],
+upstream_cache = EDA_CACHE_DIR / "stage_upstream_counts.parquet"
+funnel_df, _ = build_stage1_repo_funnel(DATA_DIR, cache_dir=EDA_CACHE_DIR)
+upstream_df = load_or_compute_stage(
+    upstream_cache, compute_fn=lambda: scan_upstream_stage_counts(DATA_DIR)
 )
-manifests = load_manifests(DATA_DIR)
-summary = summarize_manifests(manifests["step5"], manifests["step6"], manifests["step7"])
+summary = summarize_corpus_funnel(funnel_df, upstream_df)
 
 n_repos = len(funnel_df)
+step5_stats = summary["step5"]
 print(format_scope_banner(
     stage="Stage 1 — Funnel",
     unit="repository",
-    scope=f"N = {n_repos:,} repos (step5/6/7 manifest union)",
+    scope=(
+        f"N = {n_repos:,} repos with step5 shards "
+        f"({step5_stats['repos_with_pairs']:,} with >= 1 pair), scanned from local shards"
+    ),
     exact_full_corpus=True,
 ))
 funnel_df.head()
@@ -128,7 +143,7 @@ format_corpus_summary_table(summary)
 
 # %% [code id=c9d0e1f2]
 step7_shards = sorted(
-    (DATA_DIR / "step7_output").glob("*.parquet"),
+    (DATA_DIR / "step7_output").glob("*-filtered.parquet"),
     key=lambda path: path.stat().st_size,
     reverse=True,
 )
@@ -149,10 +164,13 @@ summarize_table_quality(sample_df)
 #
 # Training splits inherit whatever skew the corpus has, so repository
 # attrition and per-repository imbalance matter as much as raw instance
-# counts. Two size screens shape the corpus: repositories under 1 MiB are too
-# small to mine meaningful hard negatives, and repositories at or over 1 GiB
-# (mega-repos) are excluded to keep mining tractable — both drop out between
-# step 5 and step 6.
+# counts. All numbers below come from the same local shard scan as the corpus
+# overview above — nothing is taken from upload manifests.
+#
+# Repositories leave the funnel for concrete, data-visible reasons: a
+# repository whose step5 shard holds **zero pairs** is skipped by step 6
+# (there is nothing to expand), and step 7 shrinks the surviving shards by
+# dropping low-quality or duplicate pairs.
 #
 # The statistics below pair classical moments (mean, sd) with robust ones
 # (median, IQR, MAD, trimmed mean) because a handful of very large
@@ -162,9 +180,9 @@ summarize_table_quality(sample_df)
 dist_table = (
     pd.DataFrame(
         [
-            summarize_distribution(funnel_df["step5_task_count"], name="step5 tasks / repo"),
-            summarize_distribution(funnel_df["step6_instances"], name="step6 mined / repo"),
-            summarize_distribution(funnel_df["step7_instances"], name="step7 filtered / repo"),
+            summarize_distribution(funnel_df["step5_pairs"], name="step5 pairs / repo"),
+            summarize_distribution(funnel_df["step6_pairs"], name="step6 mined / repo"),
+            summarize_distribution(funnel_df["step7_pairs"], name="step7 filtered / repo"),
         ]
     )
     .set_index("name")
@@ -175,9 +193,9 @@ dist_table
 # %% [code id=a3b4c5d6]
 gini_table = pd.Series(
     {
-        "step5 tasks": compute_gini(funnel_df["step5_task_count"]),
-        "step6 mined": compute_gini(funnel_df["step6_instances"]),
-        "step7 filtered": compute_gini(funnel_df["step7_instances"]),
+        "step5 pairs": compute_gini(funnel_df["step5_pairs"]),
+        "step6 mined": compute_gini(funnel_df["step6_pairs"]),
+        "step7 filtered": compute_gini(funnel_df["step7_pairs"]),
     },
     name="Gini",
 )
@@ -194,25 +212,27 @@ print(gini_table.round(3).to_string())
 tier_table
 
 # %% [code id=c6d7e8a9]
-top_repos_df = funnel_df.nlargest(5, "step6_instances")[
-    ["repo_stem", "step5_task_count", "step6_instances", "step7_instances", "repo_tier"]
+top_repos_df = funnel_df.nlargest(5, "step6_pairs")[
+    ["repo_stem", "step5_pairs", "step6_pairs", "step7_pairs", "repo_tier"]
 ].reset_index(drop=True)
 top_repos_df
 
 # %% [code id=b4c5d6e7]
-excluded_df = funnel_df.loc[
-    funnel_df["excluded_from_step6"],
-    ["repo_stem", "step5_task_count", "step5_size_bytes", "excluded_reason"],
+dropped_df = funnel_df.loc[
+    funnel_df["dropped_after_step5"],
+    ["repo_stem", "step5_pairs", "step5_size_bytes", "step6_pairs"],
 ].reset_index(drop=True)
-excluded_df["size_mib"] = (excluded_df["step5_size_bytes"] / 1024**2).round(2)
-excluded_df.drop(columns="step5_size_bytes")
+dropped_df["step5_size_kib"] = (dropped_df["step5_size_bytes"] / 1024).round(1)
+dropped_df.drop(columns="step5_size_bytes")
 
 # %% [markdown id=c5d6e7f8]
 # ### Stage 1 charts
 #
-# The three charts summarize the funnel (1a), the repository size tiers (1b),
-# and the per-repository skew on a log scale (1c). They are written to
-# `CHART_DIR` so they can be embedded in reports directly.
+# The three charts summarize the funnel in consistent units (1a), the
+# repository size tiers (1b), and the per-repository pair-count skew with
+# Gini coefficients (1c). Every number is derived from the local shard scan;
+# the charts are written to `CHART_DIR` so they can be embedded in reports
+# directly.
 
 # %% [code id=d6e7f8a9]
 apply_eda_theme()
@@ -230,21 +250,27 @@ for chart_path in chart_paths:
         display(Image(filename=str(chart_path)))
     else:
         print(f"chart written: {chart_path}")
+print(f"RAM cap: {RAM_CAP_MB:,} MB | RSS after all analysis: {get_process_rss_mb():.0f} MB")
 
 # %% [markdown id=f8a9b0c1]
 # ### Takeaways
 #
-# - The corpus is broad but bottom-light: of **7,661** repositories mined at
-#   step 5, only **5,678** produced at least one function-level task
-#   (**263,226** tasks in total) while **1,983** produced none.
-# - Size screening removes **14** repositories between step 5 and step 6 —
-#   7 tiny (< 1 MiB, e.g. `ripgrep`, `typos`) and 7 mega (>= 1 GiB, e.g.
-#   `tensorflow`, `sympy`) — leaving **7,647** repositories and **878,373**
-#   mined instances.
-# - Final filtering (step 7) keeps **211,863** instances — a **24.1%**
-#   retention — across the same 7,647 repositories.
+# - The corpus is broad but bottom-light: **7,661** repositories mined at
+#   step 5, of which **4,548** produced at least one function-level pair —
+#   **893,467** pairs covering **131,895** distinct instances — while
+#   **3,113** repositories hold zero pairs.
+# - Exactly **7** repositories drop out between step 5 and step 6 — all
+#   zero-pair latecomers (`ripgrep`, `sccache`, `sentry-cli`, `scalar`,
+#   `strict-kwargs`, `typos`, `zizmor`, each an empty 1.4 KiB shard), NOT
+#   mega-repos. Step 6 therefore holds **7,654** shards with **890,725**
+#   mined pairs across **131,887** distinct instances (**99.7%** pair
+#   retention).
+# - Final filtering (step 7) keeps **214,489** pairs — **24.1%** of step 6 —
+#   and **93,755** distinct instances (**71.1%** instance retention), across
+#   the same **7,654** repositories (**4,323** still non-empty).
 # - Per-repository counts are extremely skewed: the median repository holds
-#   **3** mined instances while the largest (`plotly.py`) holds **15,589**;
-#   the Gini coefficient is **0.90** for mined and **0.85** for filtered
-#   instances. Sampling and split strategies must be tier-aware, or a handful
-#   of heavy repositories will dominate training.
+#   **3** mined pairs while the largest (`plotly.py`) holds **15,589**; the
+#   Gini coefficient is **0.90** for mined and **0.85** for filtered pairs,
+#   and **40.6%** of repositories sit in the zero tier. Sampling and split
+#   strategies must be tier-aware, or a handful of heavy repositories will
+#   dominate training.
