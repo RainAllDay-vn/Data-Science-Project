@@ -208,7 +208,7 @@ class TestNotebookReadabilityAndExecution(unittest.TestCase):
 
     def test_section_headings_present_and_no_dev_jargon(self):
         text = EDA_PY.read_text(encoding="utf-8")
-        for heading in ("## 1. ", "## 2. ", "## 3. ", "## 4. ", "## 5. "):
+        for heading in ("## 1. ", "## 2. ", "## 3. ", "## 4. ", "## 5. ", "## 6. ", "## 7. "):
             self.assertIn(heading, text)
         for banned in (
             "Cell Group",
@@ -217,9 +217,12 @@ class TestNotebookReadabilityAndExecution(unittest.TestCase):
             "Section 3",
             "Section 4",
             "Section 5",
+            "Section 6",
+            "Section 7",
             "pytest",
             "Task 2",
             "Task 4",
+            "Task 5",
             "compatibility helpers",
         ):
             self.assertNotIn(banned, text, msg=f"dev jargon leaked into notebook: {banned!r}")
@@ -268,6 +271,35 @@ class TestNotebookReadabilityAndExecution(unittest.TestCase):
             "step2_output",
             "step3_output",
             "step4_output",
+            "step5_output",
+            "step6_output",
+            "step7_output",
+            "positive_code_score",
+            "positive_code_rank",
+            "negative_code_scores",
+            "negative_code_rank",
+            "negative_ids",
+            "negative_codes",
+            "positive_id",
+            "pool_size",
+            "modified_functions_per_instance",
+            "code_lengths",
+            "zero_task_repos_pct",
+            "zero_pair_repos_pct",
+            "rank_le10_pct",
+            "rank_gt10_pct",
+            "hard_negative_band",
+            "contaminated_pairs",
+            "contamination_pct",
+            "score_separation",
+            "query_exact_dups",
+            "query_hash_dups",
+            "positive_code_exact_dups",
+            "positive_code_hash_dups",
+            "tier_balance",
+            "overlap_violations",
+            "large_repo_dominance",
+            "split_feasibility",
         )
         notebook_text = EDA_PY.read_text(encoding="utf-8")
         for term in banned:

@@ -221,3 +221,71 @@ Time Span (Approx. Years)  15.8 years
 ![cell 28 output](eda_assets/cell_28_0.png)
 
 ![cell 28 output](eda_assets/cell_28_1.png)
+
+## Cell 31 (`6d6e6f60`, In [20])
+
+```text
+                                                              Value
+Measure                                                            
+Repositories Mined                                            7,661
+Training Pairs Scanned                                      893,467
+Modified Functions per Instance — Median                          2
+Modified Functions per Instance — Mean                          6.8
+Modified Functions per Instance — 90th Percentile                10
+Negative Pool Size — Median                                   1,087
+Negative Pool Size — Mean                                     4,216
+Negative Pool Size — 90th Percentile                          8,834
+Negative Pool Size — 99th Percentile                         56,981
+Target Function Code Length — Median (Characters)               824
+Target Function Code Length — 90th Percentile (Characters)    3,759
+Negative Code Length — Median (Characters)                      419
+Negative Code Length — 90th Percentile (Characters)           1,781
+Repositories with No Mined Tasks                              40.6%
+Repositories with No Expanded Pairs                           40.6%
+```
+
+## Cell 35 (`7a8b9c0e`, In [22])
+
+```text
+                                          Mined Pairs Expanded Pairs Filtered Pairs
+Measure                                                                            
+Pairs Scored                                        —        890,725        214,489
+Median Relevance Score                              —          118.4          241.2
+Median Target Rank                                  —             95              2
+Targets Within Cutoff (Rank 0-10)                   —          24.3%         100.0%
+Targets Beyond Cutoff (Rank > 10)                   —          75.7%           0.0%
+Pairs with Hard Negatives (Ranks 3-25)              —        888,412        214,489
+Hard Negatives per Pair — Median                    —             23             23
+Positive-minus-Hard-Negative Gap — Median           —          -80.9           10.5
+```
+
+## Cell 36 (`7b9c0d1f`, In [23])
+
+```text
+                                               Mined Pairs Expanded Pairs Filtered Pairs
+Leakage Check                                                                           
+Pairs Audited                                      893,467        890,725        214,489
+Positive Found Among Its Negatives                       0              0              0
+Contamination Rate                                    0.0%           0.0%           0.0%
+Duplicate Queries (Exact)                          764,818        762,084        122,353
+Duplicate Queries (Whitespace-Insensitive)         764,819        762,085        122,354
+Duplicate Target Code (Exact)                       39,029         38,906          3,839
+Duplicate Target Code (Whitespace-Insensitive)      42,328         42,205          4,051
+Positive-minus-Strongest-Negative Gap — Median           —         -113.4           10.5
+```
+
+## Cell 37 (`7c0d1e2a`, In [24])
+
+```text
+                                                                          Value
+Split Check                                                                    
+Repositories — Zero (0) Pairs                                             3,113
+Repositories — Small (1-5) Pairs                                          1,173
+Repositories — Medium (6-30) Pairs                                        1,235
+Repositories — Large (31-100) Pairs                                         917
+Repositories — Heavy (>100) Pairs                                         1,223
+Filtered Instances in Large + Heavy Repositories                          92.6%
+Instances Spanning Multiple Repositories                                      0
+Repositories Spanning Multiple Tiers                                          0
+Split Overlap Verdict                             Clean — no overlap violations
+```

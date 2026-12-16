@@ -18,6 +18,11 @@
 #    to GitHub repositories, and where packages share one repository.
 # 5. **Issue Quality, Patch Breadth & Timeline** — how substantial problems
 #    and fixes are, and over what period tasks were created.
+# 6. **AST Function Pools & Pair Mining** — how many repository functions each
+#    task modifies and how large the mined negative pools are.
+# 7. **Score Cutoffs, Leakage Audits & Split Feasibility** — retrieval quality
+#    after mining, contamination and duplicate checks, and whether a
+#    repository-separated train/eval split is feasible.
 
 # %% [code id=c3d4e5f6]
 import sys
@@ -314,3 +319,96 @@ for chart_path in stage3_chart_paths:
 #   deduplicated tasks were created from **2011-01-14** to **2026-11-06**
 #   (**5,775** days), with volume building steadily and accelerating sharply
 #   in the most recent years.
+
+# %% [markdown id=6a6b6c6d]
+# ## 6. AST Function Pools & Pair Mining
+#
+# Pair mining parses each repository with its abstract syntax tree and mines
+# query-target pairs: for every task instance, the functions modified by the
+# fix become positive targets, and the repository's other functions form the
+# pool of hard negatives a retrieval model must rank against. The audit below
+# asks how many functions a typical fix touches, how large those negative
+# pools grow, and how substantial the mined code snippets are.
+
+# %% [code id=6d6e6f60]
+from eda_helpers import (
+    format_stage4_pool_table,
+    load_or_compute_stage4_pool_stats,
+)
+
+pool_stats = load_or_compute_stage4_pool_stats(data_dir, cache_dir=cache_dir)
+format_stage4_pool_table(pool_stats).set_index("Measure")
+
+# %% [markdown id=6b7c8d9f]
+# ### Key Takeaways
+#
+# - **Most fixes are surgical, but the tail is heavy:** the **893,467** mined
+#   pairs spread over **7,661** repositories modify a median of **2** functions
+#   per task instance (mean **6.8**), while the **90th** percentile reaches
+#   **10** — one issue can demand changes across many functions.
+# - **Negative pools are big enough for hard-negative training:** a typical
+#   pair draws its negatives from a pool of **1,087** repository functions
+#   (median), reaching **8,834** at the **90th** percentile and **56,981** at
+#   the **99th** — every negative is a real, compilable decoy.
+# - **Positives are the substantial code:** target functions modified by real
+#   fixes run a median of **824** characters (**3,759** at the 90th
+#   percentile), roughly twice the negative snippets' median of **419** —
+#   positives carry the meaty implementations, not one-line helpers.
+# - **Mining is selective:** **40.6%** of repositories produced no mined
+#   tasks at all, so the pair corpus concentrates in the **4,548**
+#   repositories with parseable, change-bearing history.
+
+# %% [markdown id=7a7b7c7d]
+# ## 7. Score Cutoffs, Leakage Audits & Split Feasibility
+#
+# After mining, an embedding model scores every pair, and quality filtering
+# keeps only pairs whose positive target ranks in the top 10 against its
+# negatives. This closing audit checks three things: whether the cutoff
+# retains high-quality pairs, whether any positive leaks into its own
+# negative pool or duplicates another example, and whether a train/eval
+# split separated by repository is feasible at this scale.
+
+# %% [code id=7d7e7f70]
+from eda_helpers import (
+    format_leakage_audit_table,
+    format_split_table,
+    format_stage5_cutoff_table,
+    load_or_compute_stage5_audits,
+)
+
+audits = load_or_compute_stage5_audits(data_dir, cache_dir=cache_dir)
+
+# %% [code id=7a8b9c0e]
+format_stage5_cutoff_table(audits).set_index("Measure")
+
+# %% [code id=7b9c0d1f]
+format_leakage_audit_table(audits).set_index("Leakage Check")
+
+# %% [code id=7c0d1e2a]
+format_split_table(audits).set_index("Split Check")
+
+# %% [markdown id=7d1e2f3b]
+# ### Key Takeaways
+#
+# - **The quality cutoff is the pipeline's real filter:** only **24.3%** of
+#   expanded pairs rank their positive target in the top 10 (median rank
+#   **95**), and filtering retains **214,489** pairs — retained examples
+#   achieve a median target rank of **2** and more than double their median
+#   relevance score from **118.4** to **241.2**.
+# - **Hard negatives are plentiful and the cutoff enforces separation:**
+#   **99.7%** of expanded pairs (**888,412**) carry hard negatives from ranks
+#   3-25 (median **23** per pair), where the median positive-minus-hard-negative
+#   score gap shifts from **-80.9** before filtering to **+10.5** after.
+# - **No leakage anywhere:** across **893,467** mined, **890,725** expanded,
+#   and **214,489** filtered pairs, not a single positive appears in its own
+#   negative pool (**0.0%** contamination at every stage).
+# - **Duplicates reflect structure, not errors:** **85.6%** of mined pairs
+#   repeat another pair's query because one issue expands to multiple
+#   modified functions, while only **4.4%** repeat a target function exactly
+#   (**3,839** remain after filtering) — downstream training should group by
+#   task instance.
+# - **Repository-separated splits are feasible but require tier balance:**
+#   no repository spans two tiers and no instance spans two repositories,
+#   yet large and heavy repositories hold **92.6%** of filtered instances —
+#   sampling must stratify by tier so evaluation does not collapse into a
+#   handful of mega-repositories.

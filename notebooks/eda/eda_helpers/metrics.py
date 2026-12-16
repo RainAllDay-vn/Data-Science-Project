@@ -6,8 +6,10 @@ and scope banners. No I/O, no plotting — safe to import anywhere.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+from collections import Counter
 
 import numpy as np
 import pandas as pd
@@ -1002,3 +1004,707 @@ def format_temporal_span_table(
         ),
     ]
     return pd.DataFrame(rows, columns=["Measure", "Value"])
+
+
+# ---------------------------------------------------------------------------
+# Stage 4: AST function pools & pair mining; Stage 5: score/rank filtering,
+# leakage audits, and split feasibility.
+# ---------------------------------------------------------------------------
+
+_STAGE5_RANK_CUTOFF = 10  # positives with rank <= 10 (0-based) are retained
+_STAGE5_BAND_MIN_RANK = 3  # hard-negative rank band, inclusive
+_STAGE5_BAND_MAX_RANK = 25
+
+_DIST_STAT_KEYS = (
+    "mean",
+    "sd",
+    "median",
+    "iqr",
+    "mad",
+    "p10",
+    "p90",
+    "p99",
+    "trimmed_mean_5pct",
+    "log1p_median",
+)
+
+
+def _weighted_quantile_at(sorted_values, cum_counts, total, pos) -> float:
+    """Linear-interpolation order statistic at float position ``pos``.
+
+    Mirrors ``numpy.percentile`` (linear method) over the expanded sample
+    represented by ``(sorted_values, cum_counts)`` without expanding it.
+    """
+    lo_pos = int(np.floor(pos))
+    hi_pos = int(np.ceil(pos))
+    i_lo = int(np.searchsorted(cum_counts, lo_pos, side="right"))
+    i_hi = min(int(np.searchsorted(cum_counts, hi_pos, side="right")), len(sorted_values) - 1)
+    i_lo = min(i_lo, len(sorted_values) - 1)
+    frac = float(pos - lo_pos)
+    return float(sorted_values[i_lo] + frac * (sorted_values[i_hi] - sorted_values[i_lo]))
+
+
+def _weighted_prefix_sum(sorted_values, cum_counts, k: int) -> float:
+    """Sum of the ``k`` smallest order statistics of the histogrammed sample."""
+    if k <= 0:
+        return 0.0
+    prev = np.concatenate(([0], cum_counts[:-1]))
+    contrib = np.maximum(0, np.minimum(cum_counts, k) - prev)
+    return float((np.asarray(sorted_values) * contrib).sum())
+
+
+def summarize_counter(counts, name: str = "") -> dict:
+    """Exact distribution summary from an integer ``value -> multiplicity`` map.
+
+    Produces keys identical to :func:`summarize_distribution` (with
+    ``missing_n`` fixed at 0, because nulls are skipped when the histogram is
+    accumulated) without ever materializing the expanded sample, so
+    multi-billion-element streams stay summarizeable in constant memory.
+    """
+    stats: dict = {"name": name, "n": 0, "missing_n": 0}
+    stats.update({key: None for key in _DIST_STAT_KEYS})
+    if not counts:
+        return stats
+    pairs = sorted((int(v), int(c)) for v, c in counts.items() if c)
+    if not pairs:
+        return stats
+    values = np.array([v for v, _ in pairs], dtype=float)
+    mult = np.array([c for _, c in pairs], dtype=np.int64)
+    n = int(mult.sum())
+    cum = np.cumsum(mult)
+    stats["n"] = n
+    total_sum = float((values * mult).sum())
+    mean = total_sum / n
+    sq_sum = float((values * values * mult).sum())
+    var_pop = max(sq_sum / n - mean * mean, 0.0)
+    sd = float(np.sqrt(var_pop * n / (n - 1))) if n > 1 else 0.0
+    median = _weighted_quantile_at(values, cum, n, 0.5 * (n - 1))
+    p25 = _weighted_quantile_at(values, cum, n, 0.25 * (n - 1))
+    p75 = _weighted_quantile_at(values, cum, n, 0.75 * (n - 1))
+    p10 = _weighted_quantile_at(values, cum, n, 0.10 * (n - 1))
+    p90 = _weighted_quantile_at(values, cum, n, 0.90 * (n - 1))
+    p99 = _weighted_quantile_at(values, cum, n, 0.99 * (n - 1))
+    devs = np.abs(values - median)
+    order = np.argsort(devs, kind="stable")
+    mad = _weighted_quantile_at(
+        devs[order], np.cumsum(mult[order]), n, 0.5 * (n - 1)
+    )
+    trim_k = int(n * 0.05)
+    if trim_k > 0 and n - 2 * trim_k > 0:
+        low_sum = _weighted_prefix_sum(values, cum, trim_k)
+        high_sum = total_sum - _weighted_prefix_sum(values, cum, n - trim_k)
+        trimmed_mean = (total_sum - low_sum - high_sum) / (n - 2 * trim_k)
+    else:
+        trimmed_mean = mean
+    log_values = np.log1p(np.clip(values, 0.0, None))
+    log1p_median = _weighted_quantile_at(log_values, cum, n, 0.5 * (n - 1))
+    stats.update(
+        {
+            "mean": mean,
+            "sd": sd,
+            "median": median,
+            "iqr": float(p75 - p25),
+            "mad": mad,
+            "p10": p10,
+            "p90": p90,
+            "p99": p99,
+            "trimmed_mean_5pct": trimmed_mean,
+            "log1p_median": log1p_median,
+        }
+    )
+    return stats
+
+
+def _as_list_like(value: object) -> list | None:
+    if isinstance(value, (list, tuple, np.ndarray)):
+        return list(value)
+    return None
+
+
+def _hard_negative_band_stats(
+    band_ranks, band_scores, band_counts, score_gaps
+) -> dict:
+    """Assemble hard-negative band statistics from per-pair accumulators."""
+    return {
+        "pairs_with_band": int(sum(1 for c in band_counts if c > 0)),
+        "band_negatives_per_pair": summarize_distribution(
+            band_counts, name="band_negatives_per_pair"
+        ),
+        "band_negative_ranks": summarize_distribution(
+            band_ranks, name="band_negative_ranks"
+        ),
+        "band_negative_scores": summarize_distribution(
+            band_scores, name="band_negative_scores"
+        ),
+        "score_gap_vs_hardest": summarize_distribution(
+            score_gaps, name="score_gap_vs_hardest"
+        ),
+    }
+
+
+def _iter_score_rank_band_rows(frame: pd.DataFrame):
+    """Yield per-row ``(neg_ranks, neg_scores, pos_score)`` for band stats.
+
+    Tolerates the real mined/filtered column names and the plan's aliases;
+    rows without a rank list are skipped entirely.
+    """
+    rank_col = next(
+        (c for c in ("negative_code_rank", "negative_ranks") if c in frame.columns),
+        None,
+    )
+    score_col = next(
+        (c for c in ("negative_code_scores", "negative_scores") if c in frame.columns),
+        None,
+    )
+    if rank_col is None or not len(frame):
+        return
+    pos_scores = (
+        frame["positive_code_score"].tolist()
+        if "positive_code_score" in frame.columns
+        else [None] * len(frame)
+    )
+    neg_scores = frame[score_col].tolist() if score_col is not None else [None] * len(frame)
+    for neg_ranks, row_scores, pos_score in zip(
+        frame[rank_col].tolist(), neg_scores, pos_scores
+    ):
+        yield neg_ranks, row_scores, pos_score
+
+
+def _collect_band_values(rows_iter) -> tuple[list, list, list, list]:
+    """Fold ``(neg_ranks, neg_scores, pos_score)`` rows into band accumulators."""
+    band_ranks: list = []
+    band_scores: list = []
+    band_counts: list = []
+    score_gaps: list = []
+    for neg_ranks, neg_scores, pos_score in rows_iter:
+        ranks_list = _as_list_like(neg_ranks)
+        if ranks_list is None:
+            continue
+        scores_list = _as_list_like(neg_scores) or []
+        picked = []
+        for j, rank in enumerate(ranks_list):
+            if rank is None or not (
+                _STAGE5_BAND_MIN_RANK <= rank <= _STAGE5_BAND_MAX_RANK
+            ):
+                continue
+            score = scores_list[j] if j < len(scores_list) else None
+            if score is None:
+                continue
+            picked.append((rank, score))
+        band_counts.append(len(picked))
+        for rank, score in picked:
+            band_ranks.append(rank)
+            band_scores.append(score)
+        if picked and pos_score is not None:
+            try:
+                score_gaps.append(float(pos_score) - max(s for _, s in picked))
+            except (TypeError, ValueError):
+                pass
+    return band_ranks, band_scores, band_counts, score_gaps
+
+
+def function_pool_stats(
+    pairs_df: pd.DataFrame, funnel_df: pd.DataFrame | None = None
+) -> dict:
+    """Stage 4 statistics over mined function pairs (pure, missing-safe).
+
+    ``modified_functions_per_instance`` counts distinct ``positive_id`` targets
+    per ``(repo, instance_id)`` (falling back to ``instance_id`` alone when the
+    repository column is absent); ``pool_size`` is the per-pair
+    ``negative_ids`` length; ``code_lengths`` holds character-length
+    distributions of non-null target and negative code. ``zero_task_repos_pct``
+    and ``zero_pair_repos_pct`` are funnel drop-offs and are ``None`` unless a
+    funnel frame is supplied.
+    """
+    frame = pd.DataFrame(pairs_df) if pairs_df is not None else pd.DataFrame()
+    per_instance: list[int] = []
+    if len(frame) and "positive_id" in frame.columns:
+        group_cols = [c for c in ("repo", "instance_id") if c in frame.columns]
+        if group_cols:
+            grouped = frame.groupby(group_cols, dropna=False)["positive_id"]
+            per_instance = [int(v) for v in grouped.nunique()]
+    pool_sizes: list[int] = []
+    if "negative_ids" in frame.columns:
+        pool_sizes = [
+            len(neg) if isinstance(neg, (list, tuple, np.ndarray)) else 0
+            for neg in frame["negative_ids"]
+        ]
+    pos_lens: list[int] = []
+    if "positive_code" in frame.columns:
+        pos_lens = [
+            len(_clean_text(v))
+            for v in frame["positive_code"]
+            if not _is_missing_scalar(v)
+        ]
+    neg_lens: list[int] = []
+    if "negative_codes" in frame.columns:
+        for value in frame["negative_codes"]:
+            codes = _as_list_like(value)
+            if codes is None:
+                continue
+            neg_lens.extend(
+                len(_clean_text(code))
+                for code in codes
+                if not _is_missing_scalar(code)
+            )
+    zero_task_repos_pct = None
+    zero_pair_repos_pct = None
+    if funnel_df is not None:
+        funnel = pd.DataFrame(funnel_df)
+        if len(funnel):
+            if "step5_distinct_instances" in funnel.columns:
+                instances = pd.to_numeric(
+                    funnel["step5_distinct_instances"], errors="coerce"
+                ).fillna(0)
+                zero_task_repos_pct = float(100.0 * (instances == 0).mean())
+            if "step6_pairs" in funnel.columns:
+                pairs = pd.to_numeric(funnel["step6_pairs"], errors="coerce").fillna(0)
+                zero_pair_repos_pct = float(100.0 * (pairs == 0).mean())
+    return {
+        "modified_functions_per_instance": summarize_distribution(
+            per_instance, name="modified_functions_per_instance"
+        ),
+        "pool_size": summarize_distribution(pool_sizes, name="pool_size"),
+        "code_lengths": {
+            "positive": summarize_distribution(pos_lens, name="positive_code_chars"),
+            "negative": summarize_distribution(neg_lens, name="negative_code_chars"),
+        },
+        "zero_task_repos_pct": zero_task_repos_pct,
+        "zero_pair_repos_pct": zero_pair_repos_pct,
+    }
+
+
+def stage5_score_rank_stats(pairs_df: pd.DataFrame) -> dict:
+    """Stage 5 score/rank distributions, cutoff retention, and band stats.
+
+    Missing-safe: absent score/rank columns yield empty distributions and
+    ``None`` percentages; the hard-negative band is ``None`` unless at least
+    one negative falls inside ranks 3-25 (inclusive).
+    """
+    frame = pd.DataFrame(pairs_df) if pairs_df is not None else pd.DataFrame()
+    score_stats = (
+        summarize_distribution(frame["positive_code_score"], name="positive_code_score")
+        if "positive_code_score" in frame.columns
+        else summarize_distribution([], name="positive_code_score")
+    )
+    rank_stats = (
+        summarize_distribution(frame["positive_code_rank"], name="positive_code_rank")
+        if "positive_code_rank" in frame.columns
+        else summarize_distribution([], name="positive_code_rank")
+    )
+    rank_le10_pct = None
+    rank_gt10_pct = None
+    if "positive_code_rank" in frame.columns and len(frame):
+        ranks = pd.to_numeric(frame["positive_code_rank"], errors="coerce").dropna()
+        if len(ranks):
+            rank_le10_pct = float(100.0 * (ranks <= _STAGE5_RANK_CUTOFF).mean())
+            rank_gt10_pct = float(100.0 * (ranks > _STAGE5_RANK_CUTOFF).mean())
+    band_ranks, band_scores, band_counts, score_gaps = _collect_band_values(
+        _iter_score_rank_band_rows(frame)
+    )
+    hard_negative_band = (
+        _hard_negative_band_stats(band_ranks, band_scores, band_counts, score_gaps)
+        if band_ranks
+        else None
+    )
+    return {
+        "positive_code_score": score_stats,
+        "positive_code_rank": rank_stats,
+        "rank_le10_pct": rank_le10_pct,
+        "rank_gt10_pct": rank_gt10_pct,
+        "hard_negative_band": hard_negative_band,
+    }
+
+
+def audit_positive_contamination(pairs_df: pd.DataFrame) -> dict:
+    """Count training pairs whose positive leaks into its own negatives.
+
+    A pair is contaminated when ``positive_id`` appears in ``negative_ids`` or
+    ``positive_code`` equals any decoded negative code. ``score_separation``
+    holds per-pair positive-vs-negative score-gap distributions when both
+    score columns exist, else ``None``.
+    """
+    frame = pd.DataFrame(pairs_df) if pairs_df is not None else pd.DataFrame()
+    total = int(len(frame))
+    has_ids = "positive_id" in frame.columns and "negative_ids" in frame.columns
+    has_codes = "positive_code" in frame.columns and "negative_codes" in frame.columns
+    contaminated = 0
+    if total and (has_ids or has_codes):
+        id_iter = (
+            frame["positive_id"].tolist() if has_ids else [None] * total
+        )
+        neg_id_iter = (
+            frame["negative_ids"].tolist() if has_ids else [None] * total
+        )
+        code_iter = frame["positive_code"].tolist() if has_codes else [None] * total
+        neg_code_iter = (
+            frame["negative_codes"].tolist() if has_codes else [None] * total
+        )
+        for pos_id, neg_ids, pos_code, neg_codes in zip(
+            id_iter, neg_id_iter, code_iter, neg_code_iter
+        ):
+            hit = False
+            neg_id_list = _as_list_like(neg_ids)
+            if not hit and neg_id_list is not None and not _is_missing_scalar(pos_id):
+                hit = pos_id in neg_id_list
+            neg_code_list = _as_list_like(neg_codes)
+            if not hit and neg_code_list is not None and not _is_missing_scalar(pos_code):
+                hit = any(
+                    pos_code == code
+                    for code in neg_code_list
+                    if not _is_missing_scalar(code)
+                )
+            contaminated += int(hit)
+    contamination_pct = (100.0 * contaminated / total) if total else 0.0
+    score_separation = None
+    if (
+        "positive_code_score" in frame.columns
+        and len(frame)
+        and (
+            "negative_code_scores" in frame.columns
+            or "negative_scores" in frame.columns
+        )
+    ):
+        neg_score_col = (
+            "negative_code_scores"
+            if "negative_code_scores" in frame.columns
+            else "negative_scores"
+        )
+        vs_strongest: list = []
+        vs_weakest: list = []
+        for pos_score, neg_scores in zip(
+            frame["positive_code_score"].tolist(), frame[neg_score_col].tolist()
+        ):
+            scores = [
+                float(s)
+                for s in (_as_list_like(neg_scores) or [])
+                if s is not None and np.isfinite(s)
+            ]
+            if not scores or pos_score is None or not np.isfinite(pos_score):
+                continue
+            vs_strongest.append(float(pos_score) - max(scores))
+            vs_weakest.append(float(pos_score) - min(scores))
+        if vs_strongest:
+            score_separation = {
+                "positive_minus_strongest": summarize_distribution(
+                    vs_strongest, name="positive_minus_strongest"
+                ),
+                "positive_minus_weakest": summarize_distribution(
+                    vs_weakest, name="positive_minus_weakest"
+                ),
+            }
+    return {
+        "pairs_audited": total,
+        "contaminated_pairs": int(contaminated),
+        "contamination_pct": float(contamination_pct),
+        "score_separation": score_separation,
+    }
+
+
+def audit_near_duplicates(pairs_df: pd.DataFrame) -> dict:
+    """Duplicate queries and target codes, scoped within the same repository.
+
+    Exact duplicates compare raw text; hash duplicates compare the SHA-1 of
+    whitespace-collapsed text. Both count ``rows - distinct`` per repository,
+    summed across repositories; missing values never count as duplicates.
+    """
+    frame = pd.DataFrame(pairs_df) if pairs_df is not None else pd.DataFrame()
+    result: dict[str, int] = {}
+    for prefix, column in (("query", "query"), ("positive_code", "positive_code")):
+        exact_dups = 0
+        hash_dups = 0
+        if column in frame.columns and len(frame):
+            mask = frame[column].notna()
+            sub_columns = [column] + (["repo"] if "repo" in frame.columns else [])
+            sub = frame.loc[mask, sub_columns]
+            groups = (
+                sub["repo"]
+                if "repo" in sub.columns
+                else pd.Series([""] * len(sub), index=sub.index)
+            )
+            texts = sub[column].map(_clean_text)
+            exact_frame = pd.DataFrame({"g": groups, "t": texts})
+            exact_dups = int(len(exact_frame) - len(exact_frame.drop_duplicates()))
+            normalized = texts.map(lambda text: hashlib.sha1(
+                " ".join(text.split()).encode("utf-8")
+            ).hexdigest())
+            hash_frame = pd.DataFrame({"g": groups, "t": normalized})
+            hash_dups = int(len(hash_frame) - len(hash_frame.drop_duplicates()))
+        result[f"{prefix}_exact_dups"] = exact_dups
+        result[f"{prefix}_hash_dups"] = hash_dups
+    return result
+
+
+def audit_split_feasibility(funnel_df: pd.DataFrame) -> dict:
+    """Check whether a repository-separated train/eval split is feasible.
+
+    ``tier_balance`` counts repositories per ``repo_tier``;
+    ``overlap_violations`` counts repositories spanning multiple tiers plus
+    instances spanning multiple repositories (0 for a clean split);
+    ``large_repo_dominance`` is the share of Step 7 instances (or pairs,
+    falling back through ``step7_distinct_instances`` / ``step7_instances`` /
+    ``step7_pairs``) held by large and heavy repositories.
+    """
+    frame = pd.DataFrame(funnel_df) if funnel_df is not None else pd.DataFrame()
+    tier_balance: dict[str, int] = {}
+    if "repo_tier" in frame.columns and len(frame):
+        tier_balance = {
+            str(tier): int(count)
+            for tier, count in frame["repo_tier"].value_counts(dropna=False).items()
+        }
+    weight_col = next(
+        (
+            c
+            for c in ("step7_distinct_instances", "step7_instances", "step7_pairs")
+            if c in frame.columns
+        ),
+        None,
+    )
+    large_repo_dominance = None
+    if weight_col is not None and "repo_tier" in frame.columns and len(frame):
+        weights = pd.to_numeric(frame[weight_col], errors="coerce").fillna(0)
+        total = float(weights.sum())
+        if total > 0:
+            tiers = frame["repo_tier"].astype("object")
+            big = float(weights[(tiers == "large") | (tiers == "heavy")].sum())
+            large_repo_dominance = float(100.0 * big / total)
+    repos_multi_tier = 0
+    if "repo_stem" in frame.columns and "repo_tier" in frame.columns and len(frame):
+        repos_multi_tier = int(
+            (frame.groupby("repo_stem")["repo_tier"].nunique(dropna=False) > 1).sum()
+        )
+    instances_multi_repo = 0
+    if "instance_id" in frame.columns and len(frame):
+        repo_col = next(
+            (c for c in ("repo_stem", "repo") if c in frame.columns), None
+        )
+        if repo_col is not None:
+            instances_multi_repo = int(
+                (frame.groupby("instance_id")[repo_col].nunique(dropna=False) > 1).sum()
+            )
+    return {
+        "tier_balance": tier_balance,
+        "overlap_violations": int(repos_multi_tier + instances_multi_repo),
+        "overlap_repos_multi_tier": int(repos_multi_tier),
+        "overlap_instances_multi_repo": int(instances_multi_repo),
+        "large_repo_dominance": large_repo_dominance,
+    }
+
+
+def _pct_or_dash(value: object) -> str:
+    if value is None:
+        return "—"
+    return f"{float(value):.1f}%"
+
+
+def _count_or_dash(value: object) -> str:
+    if value is None:
+        return "—"
+    return f"{int(value):,}"
+
+
+def format_stage4_pool_table(pool_stats: dict | None) -> pd.DataFrame:
+    """Presentation table for Stage 4 function-pool statistics."""
+    stats = pool_stats or {}
+    per_instance = stats.get("modified_functions_per_instance")
+    pool = stats.get("pool_size")
+    code_lengths = stats.get("code_lengths") or {}
+    pos_len = code_lengths.get("positive")
+    neg_len = code_lengths.get("negative")
+    rows = [
+        ("Repositories Mined", _count_or_dash(stats.get("repos_scanned"))),
+        ("Training Pairs Scanned", _count_or_dash(stats.get("pairs_scanned"))),
+        (
+            "Modified Functions per Instance — Median",
+            _format_stat_value((per_instance or {}).get("median")),
+        ),
+        (
+            "Modified Functions per Instance — Mean",
+            _format_stat_value((per_instance or {}).get("mean")),
+        ),
+        (
+            "Modified Functions per Instance — 90th Percentile",
+            _format_stat_value((per_instance or {}).get("p90")),
+        ),
+        (
+            "Negative Pool Size — Median",
+            _format_stat_value((pool or {}).get("median"), 0),
+        ),
+        (
+            "Negative Pool Size — Mean",
+            _format_stat_value((pool or {}).get("mean"), 0),
+        ),
+        (
+            "Negative Pool Size — 90th Percentile",
+            _format_stat_value((pool or {}).get("p90"), 0),
+        ),
+        (
+            "Negative Pool Size — 99th Percentile",
+            _format_stat_value((pool or {}).get("p99"), 0),
+        ),
+        (
+            "Target Function Code Length — Median (Characters)",
+            _format_stat_value((pos_len or {}).get("median"), 0),
+        ),
+        (
+            "Target Function Code Length — 90th Percentile (Characters)",
+            _format_stat_value((pos_len or {}).get("p90"), 0),
+        ),
+        (
+            "Negative Code Length — Median (Characters)",
+            _format_stat_value((neg_len or {}).get("median"), 0),
+        ),
+        (
+            "Negative Code Length — 90th Percentile (Characters)",
+            _format_stat_value((neg_len or {}).get("p90"), 0),
+        ),
+        (
+            "Repositories with No Mined Tasks",
+            _pct_or_dash(stats.get("zero_task_repos_pct")),
+        ),
+        (
+            "Repositories with No Expanded Pairs",
+            _pct_or_dash(stats.get("zero_pair_repos_pct")),
+        ),
+    ]
+    return pd.DataFrame(rows, columns=["Measure", "Value"])
+
+
+_STAGE_PRESENTATION_LABELS: dict[str, str] = {
+    "step5": "Mined Pairs",
+    "step6": "Expanded Pairs",
+    "step7": "Filtered Pairs",
+}
+
+
+def _stage_dict(audits: dict | None, stage: str) -> dict:
+    audits = audits or {}
+    stage_payload = audits.get(stage)
+    return stage_payload if isinstance(stage_payload, dict) else {}
+
+
+def format_stage5_cutoff_table(audits: dict | None) -> pd.DataFrame:
+    """Score/rank cutoff retention by pipeline stage (mined/expanded/filtered)."""
+    columns = ["Measure"] + [
+        _STAGE_PRESENTATION_LABELS[stage] for stage in _STAGE_PRESENTATION_LABELS
+    ]
+    per_stage = {}
+    for stage in _STAGE_PRESENTATION_LABELS:
+        score_rank = _stage_dict(audits, stage).get("score_rank") or {}
+        band = score_rank.get("hard_negative_band") or {}
+        per_stage[stage] = {
+            "n": _count_or_dash((score_rank.get("positive_code_score") or {}).get("n")),
+            "score_median": _format_stat_value(
+                (score_rank.get("positive_code_score") or {}).get("median")
+            ),
+            "rank_median": _format_stat_value(
+                (score_rank.get("positive_code_rank") or {}).get("median"), 0
+            ),
+            "le10": _pct_or_dash(score_rank.get("rank_le10_pct")),
+            "gt10": _pct_or_dash(score_rank.get("rank_gt10_pct")),
+            "band_pairs": _count_or_dash(band.get("pairs_with_band")),
+            "band_per_pair": _format_stat_value(
+                (band.get("band_negatives_per_pair") or {}).get("median"), 0
+            ),
+            "band_gap": _format_stat_value(
+                (band.get("score_gap_vs_hardest") or {}).get("median")
+            ),
+        }
+    rows = [
+        ("Pairs Scored", "n"),
+        ("Median Relevance Score", "score_median"),
+        ("Median Target Rank", "rank_median"),
+        ("Targets Within Cutoff (Rank 0-10)", "le10"),
+        ("Targets Beyond Cutoff (Rank > 10)", "gt10"),
+        ("Pairs with Hard Negatives (Ranks 3-25)", "band_pairs"),
+        ("Hard Negatives per Pair — Median", "band_per_pair"),
+        ("Positive-minus-Hard-Negative Gap — Median", "band_gap"),
+    ]
+    data = {
+        _STAGE_PRESENTATION_LABELS[stage]: [per_stage[stage][key] for _, key in rows]
+        for stage in _STAGE_PRESENTATION_LABELS
+    }
+    out = pd.DataFrame(data, index=[label for label, _ in rows])
+    out.index.name = "Measure"
+    return out.reset_index()[columns]
+
+
+def format_leakage_audit_table(audits: dict | None) -> pd.DataFrame:
+    """Positive-leakage and near-duplicate audit by pipeline stage."""
+    columns = ["Leakage Check"] + [
+        _STAGE_PRESENTATION_LABELS[stage] for stage in _STAGE_PRESENTATION_LABELS
+    ]
+    per_stage = {}
+    for stage in _STAGE_PRESENTATION_LABELS:
+        payload = _stage_dict(audits, stage)
+        contamination = payload.get("contamination") or {}
+        near_dups = payload.get("near_duplicates") or {}
+        separation = (contamination.get("score_separation") or {}).get(
+            "positive_minus_strongest"
+        )
+        per_stage[stage] = {
+            "audited": _count_or_dash(contamination.get("pairs_audited")),
+            "contaminated": _count_or_dash(contamination.get("contaminated_pairs")),
+            "rate": _pct_or_dash(contamination.get("contamination_pct")),
+            "query_exact": _count_or_dash(near_dups.get("query_exact_dups")),
+            "query_hash": _count_or_dash(near_dups.get("query_hash_dups")),
+            "code_exact": _count_or_dash(near_dups.get("positive_code_exact_dups")),
+            "code_hash": _count_or_dash(near_dups.get("positive_code_hash_dups")),
+            "gap": _format_stat_value((separation or {}).get("median")),
+        }
+    rows = [
+        ("Pairs Audited", "audited"),
+        ("Positive Found Among Its Negatives", "contaminated"),
+        ("Contamination Rate", "rate"),
+        ("Duplicate Queries (Exact)", "query_exact"),
+        ("Duplicate Queries (Whitespace-Insensitive)", "query_hash"),
+        ("Duplicate Target Code (Exact)", "code_exact"),
+        ("Duplicate Target Code (Whitespace-Insensitive)", "code_hash"),
+        ("Positive-minus-Strongest-Negative Gap — Median", "gap"),
+    ]
+    data = {
+        _STAGE_PRESENTATION_LABELS[stage]: [per_stage[stage][key] for _, key in rows]
+        for stage in _STAGE_PRESENTATION_LABELS
+    }
+    out = pd.DataFrame(data, index=[label for label, _ in rows])
+    out.index.name = "Leakage Check"
+    return out.reset_index()[columns]
+
+
+def format_split_feasibility_table(split_or_audits: dict | None) -> pd.DataFrame:
+    """Presentation table for the repository-separated split feasibility audit."""
+    payload = split_or_audits or {}
+    split = payload.get("split_feasibility")
+    if not isinstance(split, dict):
+        split = payload if isinstance(payload, dict) else {}
+    tier_balance = split.get("tier_balance") or {}
+    rows: list[tuple[str, str]] = []
+    for tier_key, tier_label in _PRESENTATION_TIER_LABELS.items():
+        count = tier_balance.get(tier_key)
+        rows.append(
+            (
+                f"Repositories — {tier_label} Pairs",
+                "—" if not tier_balance else _count_or_dash(count),
+            )
+        )
+    rows += [
+        (
+            "Filtered Instances in Large + Heavy Repositories",
+            _pct_or_dash(split.get("large_repo_dominance")),
+        ),
+        (
+            "Instances Spanning Multiple Repositories",
+            _count_or_dash(split.get("overlap_instances_multi_repo", 0)),
+        ),
+        (
+            "Repositories Spanning Multiple Tiers",
+            _count_or_dash(split.get("overlap_repos_multi_tier", 0)),
+        ),
+        (
+            "Split Overlap Verdict",
+            "Clean — no overlap violations"
+            if not split.get("overlap_violations")
+            else f"{int(split.get('overlap_violations')):,} violations to resolve",
+        ),
+    ]
+    return pd.DataFrame(rows, columns=["Split Check", "Value"])

@@ -12,16 +12,19 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import hashlib
 import json
 from array import array as _c_array
+from collections import Counter
 import os
 import re
 import struct
 import tempfile
 import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -40,10 +43,17 @@ from .memory import (
     trim_memory,
 )
 from .metrics import (
+    _hard_negative_band_stats,
     _patch_counts_fast,
+    _STAGE5_BAND_MAX_RANK,
+    _STAGE5_BAND_MIN_RANK,
+    _STAGE5_RANK_CUTOFF,
+    audit_split_feasibility,
     audit_step2_urls,
     count_pypi_repo_collisions,
     step2_crawl_dropoffs,
+    summarize_counter,
+    summarize_distribution,
 )
 
 _COLAB_DRIVE_DATA_DIRS = (
@@ -2039,4 +2049,1275 @@ def load_or_compute_stage3_task_metrics(
         return _compute()
     return load_or_compute_stage(
         Path(cache_dir) / "stage3_task_metrics.parquet", force=force, compute_fn=_compute
+    )
+
+
+# ---------------------------------------------------------------------------
+# Stage 4 & 5: RAM-safe full-corpus streaming over the compact pair shards and
+# the mined/filtered stage outputs, with JSON result caches.
+# ---------------------------------------------------------------------------
+
+_STEP5_PAIR_INDEX_COLUMNS = [
+    "query_idx",
+    "pos_id_idx",
+    "pos_code_idx",
+    "neg_pool_idx",
+    "repo_idx",
+    "commit_idx",
+    "inst_idx",
+]
+_STEP67_AUDIT_COLUMNS = [
+    "repo",
+    "query",
+    "positive_id",
+    "positive_code",
+    "positive_code_score",
+    "positive_code_rank",
+    "negative_ids",
+    "negative_codes",
+    "negative_code_scores",
+    "negative_code_rank",
+    "negative_scores",
+    "negative_ranks",
+]
+
+
+def load_or_compute_json_stage(
+    cache_path: Path,
+    force: bool = False,
+    compute_fn: Callable[[], dict] | None = None,
+) -> dict:
+    """Read a JSON cache or compute it once via ``compute_fn`` and persist it.
+
+    Mirrors :func:`load_or_compute_stage` for JSON payloads: a corrupt or
+    non-object cache file is warned about (``UserWarning``) and recomputed
+    rather than raising, and writes are atomic (temp file + rename).
+    """
+    cache_path = Path(cache_path)
+    if cache_path.exists() and not force:
+        try:
+            with open(cache_path, encoding="utf-8") as handle:
+                payload = json.load(handle)
+            if not isinstance(payload, dict):
+                raise ValueError(f"expected a JSON object, got {type(payload).__name__}")
+            return payload
+        except Exception as exc:
+            warnings.warn(f"Corrupt JSON cache at {cache_path}; recomputing ({exc})")
+    payload = compute_fn() if compute_fn is not None else {}
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = cache_path.with_name(cache_path.name + f".tmp_{os.getpid()}")
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, sort_keys=True)
+        os.replace(tmp_path, cache_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+    return payload
+
+
+def _jsonable(value):
+    """Recursively convert numpy scalars so payloads survive ``json.dump``."""
+    if isinstance(value, dict):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, (np.integer, np.bool_)):
+        return value.item()
+    if isinstance(value, np.floating):
+        return value.item()
+    return value
+
+
+def _stage_shard_paths(stage_dir: Path, suffix: str) -> list[Path]:
+    """Canonical Parquet shards under ``stage_dir`` ending in ``suffix``.
+
+    Mirrors the enumeration rules of :func:`scan_stage_shards`: non-parquet
+    files are ignored and Drive upload duplicates (``name (N).parquet``) are
+    never summed onto a canonical shard — one duplicate is used only when the
+    canonical shard is missing.
+    """
+    stage_dir = Path(stage_dir)
+    if not stage_dir.is_dir():
+        return []
+    grouped: dict[str, list[Path]] = {}
+    for path in sorted(stage_dir.iterdir()):
+        if not path.is_file() or path.suffix != ".parquet":
+            continue
+        stem = path.stem
+        dup_match = _DRIVE_DUP_RE.search(stem)
+        base_stem = stem[: dup_match.start()] if dup_match else stem
+        if not base_stem.endswith(suffix) or len(base_stem) <= len(suffix):
+            continue
+        grouped.setdefault(base_stem, []).append(path)
+    shards: list[Path] = []
+    for base_stem in sorted(grouped):
+        candidates = grouped[base_stem]
+        canonical = [p for p in candidates if not _DRIVE_DUP_RE.search(p.stem)]
+        shards.append(canonical[0] if canonical else candidates[0])
+    return shards
+
+
+def _int64_numpy(column, fill: int = -1) -> np.ndarray:
+    """Nullable integer Arrow column as int64 numpy with nulls mapped to ``fill``."""
+    filled = pc.fill_null(pc.cast(column, pa.int64()), fill)
+    data = filled.to_numpy(zero_copy_only=False)
+    return np.asarray(data, dtype=np.int64)
+
+
+def _split_list_column(list_col, sentinel: int) -> list[np.ndarray]:
+    """Per-row int64 index slices from a ``list<int32>`` column.
+
+    Null list rows yield empty slices; null elements are mapped to
+    ``sentinel`` (callers size their lookup table so ``sentinel`` reads as a
+    neutral entry), as are any out-of-range indices.
+    """
+    parts: list[np.ndarray] = []
+    chunks = list_col.chunks if isinstance(list_col, pa.ChunkedArray) else [list_col]
+    for chunk in chunks:
+        if len(chunk) == 0:
+            continue
+        offsets = np.asarray(chunk.offsets, dtype=np.int64)
+        values = chunk.values
+        if pa.types.is_integer(values.type):
+            if values.null_count:
+                values = pc.fill_null(values, sentinel)
+            arr = np.asarray(values.to_numpy(zero_copy_only=False), dtype=np.int64)
+            arr = np.minimum(np.where(arr < 0, sentinel, arr), sentinel)
+        else:
+            arr = np.zeros(0, dtype=np.int64)
+        for row in range(len(chunk)):
+            parts.append(arr[offsets[row] : offsets[row + 1]])
+    return parts
+
+
+def _update_counter_from_array(counter: Counter, values, weight: int = 1) -> None:
+    """Add an exact value histogram of ``values`` (optionally weighted) to ``counter``."""
+    values = np.asarray(values)
+    if values.size == 0:
+        return
+    unique_vals, counts = np.unique(values, return_counts=True)
+    for value, count in zip(unique_vals.tolist(), counts.tolist()):
+        counter[int(value)] += int(count) * weight
+
+
+def _compact_row_group_classes(pf: pq.ParquetFile) -> list[tuple[int, int | None, int | None]]:
+    """Per-row-group ``(rg, kind_min, kind_max)`` classes of a compact shard."""
+    kind_col_idx = pf.schema_arrow.get_field_index("kind")
+    return [
+        (rg, *_kind_bounds(pf, rg, kind_col_idx))
+        for rg in range(pf.metadata.num_row_groups)
+    ]
+
+
+def _count_compact_kind_rows(pf: pq.ParquetFile, classes, kind: int) -> int:
+    """Number of ``kind`` rows across a compact shard's row groups."""
+    total = 0
+    for rg, kmin, kmax in classes:
+        if kmin is None:
+            continue
+        if kmin == kind and kmax == kind:
+            total += pf.metadata.row_group(rg).num_rows
+        elif kmin <= kind <= kmax:
+            tbl = pf.read_row_group(rg, columns=["kind"])
+            mask = pc.equal(tbl["kind"], pa.scalar(kind, type=tbl["kind"].type))
+            total += int(pc.sum(pc.cast(mask, pa.int64())).as_py() or 0)
+    return total
+
+
+def _read_compact_kind_columns(
+    pf: pq.ParquetFile, classes, kind: int, columns: list[str]
+) -> dict[str, np.ndarray]:
+    """Concatenated int64 columns of all ``kind`` rows across a compact shard."""
+    collected: dict[str, list[np.ndarray]] = {name: [] for name in columns}
+    for rg, kmin, kmax in classes:
+        if kmin is None or not (kmin <= kind <= kmax):
+            continue
+        if kmin == kind and kmax == kind:
+            tbl = pf.read_row_group(rg, columns=columns)
+        else:
+            tbl = pf.read_row_group(rg, columns=["kind", *columns])
+            mask = pc.equal(tbl["kind"], pa.scalar(kind, type=tbl["kind"].type))
+            tbl = tbl.filter(mask).select(columns)
+        if tbl.num_rows == 0:
+            continue
+        for name in columns:
+            collected[name].append(_int64_numpy(tbl[name]))
+        del tbl
+    return {
+        name: np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.int64)
+        for name, chunks in collected.items()
+    }
+
+
+def _iter_compact_strings(pf: pq.ParquetFile, classes):
+    """Yield per-row-group ``str_val`` arrays of the ``kind == 0`` rows, in order."""
+    for rg, kmin, kmax in classes:
+        if kmin is None or not (kmin <= 0 <= kmax):
+            continue
+        if kmin == 0 and kmax == 0:
+            tbl = pf.read_row_group(rg, columns=["str_val"])
+        else:
+            tbl = pf.read_row_group(rg, columns=["kind", "str_val"])
+            mask = pc.equal(tbl["kind"], pa.scalar(0, type=tbl["kind"].type))
+            tbl = tbl.filter(mask).select(["str_val"])
+        if tbl.num_rows:
+            yield tbl["str_val"]
+        del tbl
+
+
+def _norm_digest_int(text: str) -> int:
+    """63-bit digest of the whitespace-collapsed text (near-duplicate key).
+
+    Truncated to 63 bits so digest keys stay representable as signed int64
+    numpy values; collisions remain astronomically unlikely at corpus scale.
+    """
+    collapsed = " ".join(text.split()).encode("utf-8")
+    digest = hashlib.blake2b(collapsed, digest_size=8).digest()
+    return int.from_bytes(digest, "big") & 0x7FFFFFFFFFFFFFFF
+
+
+def _accumulate_stage4_rows(cols: dict[str, list], acc: dict, per_instance_sets: dict) -> None:
+    """Fold decoded pair rows (column lists) into the Stage 4 accumulators."""
+    rows = len(next(iter(cols.values()))) if cols else 0
+    pos_ids = cols.get("positive_id")
+    pos_codes = cols.get("positive_code")
+    neg_ids = cols.get("negative_ids")
+    neg_codes = cols.get("negative_codes")
+    repos = cols.get("repo")
+    instances = cols.get("instance_id")
+    for i in range(rows):
+        neg = neg_ids[i] if neg_ids is not None and i < len(neg_ids) else None
+        if isinstance(neg, (list, tuple, np.ndarray)):
+            acc["pool_size"][len(neg)] += 1
+        else:
+            acc["pool_size"][0] += 1
+        pos_code = pos_codes[i] if pos_codes is not None and i < len(pos_codes) else None
+        if isinstance(pos_code, str):
+            acc["pos_code_len"][len(pos_code)] += 1
+        codes = neg_codes[i] if neg_codes is not None and i < len(neg_codes) else None
+        if isinstance(codes, (list, tuple, np.ndarray)):
+            for code in codes:
+                if isinstance(code, str):
+                    acc["neg_code_len"][len(code)] += 1
+        pos_id = pos_ids[i] if pos_ids is not None and i < len(pos_ids) else None
+        if isinstance(pos_id, str):
+            key = (
+                repos[i] if repos is not None and i < len(repos) else None,
+                instances[i] if instances is not None and i < len(instances) else None,
+            )
+            per_instance_sets.setdefault(key, set()).add(pos_id)
+    acc["pairs"] += rows
+
+
+def _accumulate_stage4_compact(pf: pq.ParquetFile, acc: dict) -> bool:
+    """Fold one compact Step 5 shard into the Stage 4 accumulators.
+
+    Reads ``kind = 0`` strings once to build a string-length table,
+    accumulates ``kind = 1`` pool lengths and per-element code-length
+    histograms weighted by each pool's pair refcount, and streams the
+    ``kind = 2`` pair rows — negative codes are never decoded to strings.
+    Returns ``False`` when the shard's layout defeats the fast path so the
+    caller can fall back to a full decode.
+    """
+    classes = _compact_row_group_classes(pf)
+    length_chunks: list[np.ndarray] = []
+    for str_col in _iter_compact_strings(pf, classes):
+        lengths = pc.utf8_length(str_col)
+        length_chunks.append(
+            np.asarray(pc.fill_null(pc.cast(lengths, pa.int64()), 0), dtype=np.int64)
+        )
+        del str_col
+    lengths = np.concatenate(length_chunks) if length_chunks else np.zeros(0, dtype=np.int64)
+    del length_chunks
+    lengths_padded = np.append(lengths, np.int64(0))  # sentinel slot reads as length 0
+    sentinel = len(lengths)
+
+    shard_acc: dict = {
+        "pool_size": Counter(),
+        "pos_code_len": Counter(),
+        "neg_code_len": Counter(),
+        "funcs_per_instance": Counter(),
+        "pairs": 0,
+    }
+    pairs = _read_compact_kind_columns(pf, classes, 2, _STEP5_PAIR_INDEX_COLUMNS)
+    n_pairs = int(len(pairs["query_idx"]))
+    shard_acc["pairs"] += n_pairs
+
+    pos_code_idx = pairs["pos_code_idx"]
+    valid_pos = (pos_code_idx >= 0) & (pos_code_idx < sentinel)
+    if ((pos_code_idx >= 0).sum() and len(lengths) == 0) or (
+        (pos_code_idx >= 0).sum() != int(valid_pos.sum())
+    ):
+        return False
+    _update_counter_from_array(shard_acc["pos_code_len"], lengths_padded[pos_code_idx[valid_pos]])
+
+    groupable = (
+        (pairs["pos_id_idx"] >= 0)
+        & (pairs["repo_idx"] >= 0)
+        & (pairs["inst_idx"] >= 0)
+        & (pairs["pos_id_idx"] < sentinel)
+    )
+    if groupable.any():
+        triples = np.stack(
+            [
+                pairs["repo_idx"][groupable],
+                pairs["inst_idx"][groupable],
+                pairs["pos_id_idx"][groupable],
+            ],
+            axis=1,
+        )
+        unique_triples = np.unique(triples, axis=0)
+        _unique_pairs, per_instance_counts = np.unique(
+            unique_triples[:, :2], axis=0, return_counts=True
+        )
+        _update_counter_from_array(shard_acc["funcs_per_instance"], per_instance_counts)
+        del triples, unique_triples, _unique_pairs, per_instance_counts
+
+    neg_pool_idx = pairs["neg_pool_idx"]
+    valid_pool_mask = neg_pool_idx >= 0
+    n_pools = _count_compact_kind_rows(pf, classes, 1)
+    if valid_pool_mask.any() and int(neg_pool_idx[valid_pool_mask].max()) >= max(n_pools, 1):
+        return False
+    if valid_pool_mask.any():
+        refcount = np.bincount(neg_pool_idx[valid_pool_mask], minlength=n_pools)
+    else:
+        refcount = np.zeros(max(n_pools, 0), dtype=np.int64)
+    shard_acc["pool_size"][0] += int((~valid_pool_mask).sum())  # pairs without negatives
+
+    pool_ordinal = 0
+    for rg, kmin, kmax in classes:
+        if kmin is None or not (kmin <= 1 <= kmax):
+            continue
+        if kmin == 1 and kmax == 1:
+            tbl = pf.read_row_group(rg, columns=["neg_id_idxs", "neg_code_idxs"])
+        else:
+            wide = pf.read_row_group(
+                rg, columns=["kind", "neg_id_idxs", "neg_code_idxs"]
+            )
+            mask = pc.equal(wide["kind"], pa.scalar(1, type=wide["kind"].type))
+            tbl = wide.filter(mask).select(["neg_id_idxs", "neg_code_idxs"])
+        if tbl.num_rows == 0:
+            continue
+        id_parts = _split_list_column(tbl["neg_id_idxs"], sentinel)
+        code_parts = _split_list_column(tbl["neg_code_idxs"], sentinel)
+        for row in range(len(id_parts)):
+            weight = int(refcount[pool_ordinal]) if pool_ordinal < len(refcount) else 0
+            if weight > 0:
+                shard_acc["pool_size"][len(id_parts[row])] += weight
+                if len(code_parts[row]):
+                    _update_counter_from_array(
+                        shard_acc["neg_code_len"],
+                        lengths_padded[code_parts[row]],
+                        weight=weight,
+                    )
+            pool_ordinal += 1
+        del tbl, id_parts, code_parts
+    acc["pairs"] += shard_acc["pairs"]
+    for key in ("pool_size", "pos_code_len", "neg_code_len", "funcs_per_instance"):
+        acc[key].update(shard_acc[key])
+    return True
+
+
+def _accumulate_stage4_plain(pf: pq.ParquetFile, acc: dict, cap: int, warned: dict) -> None:
+    """Stream a plain (non-compact) pair shard into the Stage 4 accumulators."""
+    wanted = ["positive_id", "positive_code", "negative_ids", "negative_codes", "repo", "instance_id"]
+    present = [name for name in wanted if name in pf.schema_arrow.names]
+    missing = [name for name in ("positive_id", "negative_ids") if name not in present]
+    if missing and not warned["missing_columns"]:
+        warnings.warn(
+            "Pair shards are missing columns (" + ", ".join(missing) + "); "
+            "pool statistics cover the available fields only"
+        )
+        warned["missing_columns"] = True
+    per_instance_sets: dict = {}
+    for batch in pf.iter_batches(batch_size=128, columns=present):
+        cols = {name: batch.column(name).to_pylist() for name in present}
+        _accumulate_stage4_rows(cols, acc, per_instance_sets)
+        del cols
+        release_buffers()
+        check_ram_budget(cap, context="stage 4 pool stats")
+    for ids in per_instance_sets.values():
+        acc["funcs_per_instance"][len(ids)] += 1
+    per_instance_sets.clear()
+
+
+def _compute_stage4_pool_stats(data_dir: Path, max_ram_mb: int | None = None, cache_dir: Path | None = None) -> dict:
+    """Stream every Step 5 shard into exact Stage 4 pool statistics."""
+    data_dir = Path(data_dir)
+    cap = configure_memory_cap(max_ram_mb)
+    acc: dict = {
+        "pool_size": Counter(),
+        "pos_code_len": Counter(),
+        "neg_code_len": Counter(),
+        "funcs_per_instance": Counter(),
+        "pairs": 0,
+    }
+    shards = _stage_shard_paths(data_dir / "step5_output", "-pairs")
+    if not shards:
+        warnings.warn(f"No pair shards under {data_dir / 'step5_output'}; returning empty pool statistics")
+    warned = {"missing_columns": False}
+    for shard_index, shard in enumerate(shards):
+        try:
+            pf = pq.ParquetFile(str(shard))
+        except Exception as exc:
+            warnings.warn(f"Skipping unreadable shard {shard.name}: {exc}")
+            continue
+        handled = False
+        if _is_compact_schema(pf.schema_arrow):
+            try:
+                handled = _accumulate_stage4_compact(pf, acc)
+            except pa.ArrowException as exc:
+                warnings.warn(f"Compact fast path failed on {shard.name}; falling back ({exc})")
+                handled = False
+        if not handled:
+            if not _is_compact_schema(pf.schema_arrow):
+                _accumulate_stage4_plain(pf, acc, cap, warned)
+            elif step5_codec is not None:
+                for batch in step5_codec.iter_pairs_batches(str(shard), batch_size=64):
+                    cols = {
+                        name: batch.column(name).to_pylist()
+                        for name in batch.schema.names
+                    }
+                    _accumulate_stage4_rows(cols, acc, {})
+                    del cols
+                    release_buffers()
+                    check_ram_budget(cap, context="stage 4 pool stats")
+            else:
+                warnings.warn(
+                    f"Skipping shard {shard.name}: compact layout not fast-path "
+                    "compatible and no step5 codec available"
+                )
+        del pf
+        release_buffers()
+        _stream_budget_checkpoint(shard_index + 1, cap, "stage 4 pool stats")
+
+    zero_task_repos_pct = None
+    zero_pair_repos_pct = None
+    try:
+        funnel_df, _summary = build_stage1_repo_funnel(
+            data_dir, cache_dir=cache_dir, force=False, max_ram_mb=cap
+        )
+        funnel = funnel_df
+        if "in_step5" in funnel.columns:
+            funnel = funnel[funnel["in_step5"].astype(bool)]
+        if len(funnel):
+            if "step5_distinct_instances" in funnel.columns:
+                instances = pd.to_numeric(
+                    funnel["step5_distinct_instances"], errors="coerce"
+                ).fillna(0)
+                zero_task_repos_pct = float(100.0 * (instances == 0).mean())
+            if "step6_pairs" in funnel.columns:
+                expanded = pd.to_numeric(funnel["step6_pairs"], errors="coerce").fillna(0)
+                zero_pair_repos_pct = float(100.0 * (expanded == 0).mean())
+    except FileNotFoundError:
+        pass
+
+    return _jsonable(
+        {
+            "repos_scanned": len(shards),
+            "pairs_scanned": acc["pairs"],
+            "modified_functions_per_instance": summarize_counter(
+                acc["funcs_per_instance"], name="modified_functions_per_instance"
+            ),
+            "pool_size": summarize_counter(acc["pool_size"], name="pool_size"),
+            "code_lengths": {
+                "positive": summarize_counter(acc["pos_code_len"], name="positive_code_chars"),
+                "negative": summarize_counter(acc["neg_code_len"], name="negative_code_chars"),
+            },
+            "zero_task_repos_pct": zero_task_repos_pct,
+            "zero_pair_repos_pct": zero_pair_repos_pct,
+        }
+    )
+
+
+def load_or_compute_stage4_pool_stats(
+    data_dir: Path,
+    cache_dir: Path | None = None,
+    force: bool = False,
+    max_ram_mb: int | None = None,
+) -> dict:
+    """Stage 4 function-pool statistics, cached as ``stage4_pool_stats.json``.
+
+    Streams every Step 5 shard (compact layout via the kind row-group fast
+    path, plain shards in small batches) so multi-gigabyte pair corpora are
+    never loaded whole; the RSS is checked against the RAM cap at every shard
+    boundary. Drop-off percentages reuse the cached repository funnel when
+    available.
+    """
+    data_dir = Path(data_dir)
+
+    def _compute() -> dict:
+        return _compute_stage4_pool_stats(data_dir, max_ram_mb=max_ram_mb, cache_dir=cache_dir)
+
+    if cache_dir is None:
+        return _compute()
+    return load_or_compute_json_stage(
+        Path(cache_dir) / "stage4_pool_stats.json", force=force, compute_fn=_compute
+    )
+
+
+def _single_arrow_array(column):
+    """Coerce a column/ChunkedArray into one contiguous Array."""
+    if isinstance(column, pa.ChunkedArray):
+        if column.num_chunks == 0:
+            return pa.array([], type=column.type)
+        if column.num_chunks == 1:
+            return column.chunk(0)
+        return column.combine_chunks()
+    return column
+
+
+def _filled_float64(column) -> np.ndarray:
+    """Nullable numeric column as float64 numpy with nulls mapped to NaN."""
+    arr = _single_arrow_array(column)
+    if len(arr) == 0:
+        return np.zeros(0, dtype=np.float64)
+    filled = pc.fill_null(pc.cast(arr, pa.float64()), np.float64(np.nan))
+    return np.asarray(filled, dtype=np.float64)
+
+
+def _list_offsets_and_child(column):
+    """``(offsets int64[n+1], values Array)`` of a list column, null-safe."""
+    arr = _single_arrow_array(column)
+    if len(arr) == 0:
+        return np.zeros(1, dtype=np.int64), arr.values.slice(0, 0)
+    offsets = arr.offsets
+    if offsets.null_count:
+        lengths = np.asarray(pc.fill_null(pc.list_value_length(arr), 0), dtype=np.int64)
+        rebuilt = np.zeros(len(arr) + 1, dtype=np.int64)
+        np.cumsum(lengths, out=rebuilt[1:])
+        return rebuilt, arr.values
+    return np.asarray(offsets, dtype=np.int64), arr.values
+
+
+def _float64_list_child(column) -> np.ndarray:
+    """Float64 numpy values of a list column's element segment (nulls to NaN)."""
+    offsets, child = _list_offsets_and_child(column)
+    start, end = int(offsets[0]), int(offsets[-1])
+    if end <= start:
+        return np.zeros(0, dtype=np.float64)
+    seg = child.slice(start, end - start)
+    return _filled_float64(seg)
+
+
+def _list_membership_hits(list_column, values_column, n_rows: int) -> np.ndarray:
+    """Per-row "some list element equals the row's own value" flags.
+
+    Dictionary-encodes the concatenated row values and list elements so the
+    element-level comparison runs on integer codes; null row values never
+    match, mirroring the decoded per-row ``value in list`` semantics.
+    """
+    hits = np.zeros(n_rows, dtype=bool)
+    if values_column is None or n_rows == 0:
+        return hits
+    offsets, child = _list_offsets_and_child(list_column)
+    lengths = np.diff(offsets)
+    n_elems = int(lengths.sum())
+    if n_elems == 0:
+        return hits
+    values_arr = _single_arrow_array(values_column)
+    start, end = int(offsets[0]), int(offsets[-1])
+    seg = child.slice(start, end - start)
+    if seg.type != values_arr.type:
+        seg = pc.cast(seg, values_arr.type)
+    encoded = pc.dictionary_encode(pa.concat_arrays([values_arr, seg]))
+    codes = np.asarray(pc.fill_null(encoded.indices, -1), dtype=np.int64)
+    pos_codes = codes[: len(values_arr)]
+    elem_codes = codes[len(values_arr) :]
+    row_of_elem = np.repeat(np.arange(n_rows, dtype=np.int64), lengths)
+    pos_valid = ~np.asarray(
+        values_arr.is_null().to_numpy(zero_copy_only=False), dtype=bool
+    )
+    elem_hit = (elem_codes == pos_codes[row_of_elem]) & pos_valid[row_of_elem]
+    if elem_hit.any():
+        hits[np.bincount(row_of_elem[elem_hit], minlength=n_rows) > 0] = True
+    return hits
+
+
+def _pool_element_arrays(pf: pq.ParquetFile, classes, sentinel: int):
+    """Flattened int32 negative id/code elements with per-pool offsets.
+
+    Returns ``(id_values, id_offsets, code_values, code_offsets)`` where the
+    offsets arrays have ``n_pools + 1`` entries into the flattened values.
+    """
+    sentinel_fill = min(sentinel, np.iinfo(np.int32).max)
+
+    def _flatten(columns):
+        arrays: list[np.ndarray] = []
+        offset_lists: list[np.ndarray] = []
+        base = 0
+        for column in columns:
+            arr = _single_arrow_array(column)
+            offsets, child = _list_offsets_and_child(arr)
+            start, end = int(offsets[0]), int(offsets[-1])
+            seg = child.slice(start, end - start) if end > start else child.slice(0, 0)
+            values = np.asarray(pc.fill_null(seg, np.int32(sentinel_fill)), dtype=np.int32)
+            arrays.append(values)
+            offset_lists.append(offsets - start + base)
+            base += len(values)
+        if not arrays:
+            return np.zeros(0, dtype=np.int32), np.zeros(1, dtype=np.int64)
+        flat = (
+            np.concatenate(arrays)
+            if len(arrays) > 1
+            else arrays[0]
+        )
+        all_offsets = np.concatenate(
+            [np.zeros(1, dtype=np.int64)] + [off[1:] for off in offset_lists]
+        )
+        return flat, all_offsets
+
+    id_columns, code_columns = [], []
+    for rg, kmin, kmax in classes:
+        if kmin is None or not (kmin <= 1 <= kmax):
+            continue
+        if kmin == 1 and kmax == 1:
+            tbl = pf.read_row_group(rg, columns=["neg_id_idxs", "neg_code_idxs"])
+        else:
+            wide = pf.read_row_group(rg, columns=["kind", "neg_id_idxs", "neg_code_idxs"])
+            mask = pc.equal(wide["kind"], pa.scalar(1, type=wide["kind"].type))
+            tbl = wide.filter(mask).select(["neg_id_idxs", "neg_code_idxs"])
+        if tbl.num_rows:
+            id_columns.append(tbl["neg_id_idxs"])
+            code_columns.append(tbl["neg_code_idxs"])
+        del tbl
+    return (*_flatten(id_columns), *_flatten(code_columns))
+
+
+def _audit_step5_compact_shard(pf: pq.ParquetFile, acc: dict) -> bool:
+    """Fold one compact Step 5 shard into the leakage-audit accumulators.
+
+    Exact duplicate detection uses the shard's string-interning indices (exact
+    string identity without decoding), near-duplicate hashing normalizes only
+    the strings referenced by pairs, and positive-in-negatives contamination
+    is checked with sorted-vector membership per interned negative pool.
+    Returns ``False`` when the layout defeats the fast path.
+    """
+    classes = _compact_row_group_classes(pf)
+    pairs = _read_compact_kind_columns(
+        pf, classes, 2, ["query_idx", "pos_id_idx", "pos_code_idx", "neg_pool_idx", "repo_idx"]
+    )
+    n_pairs = int(len(pairs["query_idx"]))
+    repo_idx = pairs["repo_idx"]
+    query_idx = pairs["query_idx"]
+    pos_code_idx = pairs["pos_code_idx"]
+    neg_pool_idx = pairs["neg_pool_idx"]
+    n_strings = _count_compact_kind_rows(pf, classes, 0)
+    n_pools = _count_compact_kind_rows(pf, classes, 1)
+
+    for index_col in (query_idx, pos_code_idx):
+        valid = index_col >= 0
+        if valid.any() and (n_strings == 0 or int((index_col[valid] >= n_strings).sum())):
+            return False
+    valid_pool_mask = neg_pool_idx >= 0
+    if valid_pool_mask.any() and int(neg_pool_idx[valid_pool_mask].max()) >= max(n_pools, 1):
+        return False
+
+    acc["pairs"] += n_pairs
+
+    referenced = np.zeros(0, dtype=np.int64)
+    if n_strings:
+        gathered = [
+            query_idx[(query_idx >= 0) & (query_idx < n_strings)],
+            pos_code_idx[(pos_code_idx >= 0) & (pos_code_idx < n_strings)],
+        ]
+        referenced = np.unique(np.concatenate(gathered)) if any(g.size for g in gathered) else referenced
+    digests = np.zeros(n_strings, dtype=np.int64)
+    base = 0
+    for str_col in _iter_compact_strings(pf, classes):
+        count = len(str_col)
+        lo = int(np.searchsorted(referenced, base, "left"))
+        hi = int(np.searchsorted(referenced, base + count, "left"))
+        if hi > lo:
+            local = (referenced[lo:hi] - base).astype(np.int64)
+            texts = str_col.take(local).to_pylist()
+            for global_idx, text in zip(referenced[lo:hi].tolist(), texts):
+                digests[global_idx] = _norm_digest_int(text) if text is not None else 0
+        base += count
+        del str_col
+
+    def _near_dups(index_col: np.ndarray, rows_key: str) -> None:
+        valid = index_col >= 0
+        if not valid.any():
+            return
+        in_range = valid & (index_col < n_strings)
+        exact_combos = np.stack([repo_idx[in_range], index_col[in_range]], axis=1)
+        acc[rows_key + "_exact_dups"] += int(in_range.sum()) - len(np.unique(exact_combos, axis=0))
+        del exact_combos
+        hash_combos = np.stack([repo_idx[in_range], digests[index_col[in_range]]], axis=1)
+        acc[rows_key + "_hash_dups"] += int(in_range.sum()) - len(np.unique(hash_combos, axis=0))
+        del hash_combos
+
+    _near_dups(query_idx, "query")
+    _near_dups(pos_code_idx, "code")
+
+    if not valid_pool_mask.any():
+        return True
+    id_values, id_offsets, code_values, code_offsets = _pool_element_arrays(
+        pf, classes, n_strings
+    )
+    ref_ords = np.nonzero(valid_pool_mask)[0]
+    pool_of_ref = neg_pool_idx[ref_ords]
+    order = np.argsort(pool_of_ref, kind="stable")
+    ref_ords = ref_ords[order]
+    pool_of_ref = pool_of_ref[order]
+    uniq_pools, starts = np.unique(pool_of_ref, return_index=True)
+    ends = np.append(starts[1:], len(pool_of_ref))
+    pos_ids = pairs["pos_id_idx"]
+    pos_codes = pos_code_idx
+    for pool, lo, hi in zip(uniq_pools.tolist(), starts.tolist(), ends.tolist()):
+        refs = ref_ords[lo:hi]
+        pv = pos_ids[refs]
+        cv = pos_codes[refs]
+        pv_ok = (pv >= 0) & (pv < n_strings)
+        cv_ok = (cv >= 0) & (cv < n_strings)
+        if not pv_ok.any() and not cv_ok.any():
+            continue
+        hit = np.zeros(len(refs), dtype=bool)
+        if pv_ok.any():
+            id_slice = id_values[id_offsets[pool] : id_offsets[pool + 1]]
+            if id_slice.size:
+                hit[pv_ok] = np.isin(pv[pv_ok], id_slice)
+        if cv_ok.any():
+            code_slice = code_values[code_offsets[pool] : code_offsets[pool + 1]]
+            if code_slice.size:
+                hit[cv_ok] |= np.isin(cv[cv_ok], code_slice)
+        acc["contaminated"] += int(hit.sum())
+    return True
+
+
+def _audit_step5_plain_columns(cols: dict[str, list], acc: dict, shard_state: dict) -> None:
+    """Fold one chunk of decoded pair rows into the Step 5 leakage audit."""
+    rows = len(next(iter(cols.values()))) if cols else 0
+    queries = cols.get("query")
+    pos_ids = cols.get("positive_id")
+    pos_codes = cols.get("positive_code")
+    neg_ids = cols.get("negative_ids")
+    neg_codes = cols.get("negative_codes")
+    repos = cols.get("repo")
+    for i in range(rows):
+        repo_val = repos[i] if repos is not None and i < len(repos) else ""
+        hit = False
+        neg_id_list = neg_ids[i] if neg_ids is not None and i < len(neg_ids) else None
+        pos_id = pos_ids[i] if pos_ids is not None and i < len(pos_ids) else None
+        if isinstance(neg_id_list, (list, tuple, np.ndarray)) and pos_id is not None:
+            hit = pos_id in list(neg_id_list)
+        neg_code_list = neg_codes[i] if neg_codes is not None and i < len(neg_codes) else None
+        pos_code = pos_codes[i] if pos_codes is not None and i < len(pos_codes) else None
+        if not hit and isinstance(neg_code_list, (list, tuple, np.ndarray)) and pos_code is not None:
+            hit = pos_code in list(neg_code_list)
+        acc["contaminated"] += int(hit)
+        query = queries[i] if queries is not None and i < len(queries) else None
+        if isinstance(query, str):
+            shard_state["rows_query"][repo_val] = shard_state["rows_query"].get(repo_val, 0) + 1
+            shard_state["exact_query"].setdefault(repo_val, set()).add(query)
+            shard_state["hash_query"].setdefault(repo_val, set()).add(_norm_digest_int(query))
+        if isinstance(pos_code, str):
+            shard_state["rows_code"][repo_val] = shard_state["rows_code"].get(repo_val, 0) + 1
+            shard_state["exact_code"].setdefault(repo_val, set()).add(pos_code)
+            shard_state["hash_code"].setdefault(repo_val, set()).add(_norm_digest_int(pos_code))
+    acc["pairs"] += rows
+
+
+def _fold_step5_shard_state(acc: dict, shard_state: dict) -> None:
+    """Convert per-repository near-duplicate sets into dup counts."""
+    for repo_val, count in shard_state["rows_query"].items():
+        acc["query_exact_dups"] += count - len(shard_state["exact_query"].get(repo_val, ()))
+        acc["query_hash_dups"] += count - len(shard_state["hash_query"].get(repo_val, ()))
+    for repo_val, count in shard_state["rows_code"].items():
+        acc["code_exact_dups"] += count - len(shard_state["exact_code"].get(repo_val, ()))
+        acc["code_hash_dups"] += count - len(shard_state["hash_code"].get(repo_val, ()))
+
+
+def _audit_step5_stream(data_dir: Path, cap: int) -> dict:
+    """Stream Step 5 shards into the positive-leakage and near-duplicate audit."""
+    acc: dict = {
+        "pairs": 0,
+        "contaminated": 0,
+        "query_exact_dups": 0,
+        "query_hash_dups": 0,
+        "code_exact_dups": 0,
+        "code_hash_dups": 0,
+    }
+    shards = _stage_shard_paths(data_dir / "step5_output", "-pairs")
+    for shard_index, shard in enumerate(shards):
+        try:
+            pf = pq.ParquetFile(str(shard))
+        except Exception as exc:
+            warnings.warn(f"Skipping unreadable shard {shard.name}: {exc}")
+            continue
+        if _is_compact_schema(pf.schema_arrow):
+            try:
+                handled = _audit_step5_compact_shard(pf, acc)
+            except pa.ArrowException as exc:
+                warnings.warn(f"Compact fast path failed on {shard.name}; falling back ({exc})")
+                handled = False
+            if not handled:
+                _audit_step5_decoded_shard(shard, acc, cap)
+        else:
+            _audit_step5_plain_shard(pf, acc, cap)
+        del pf
+        release_buffers()
+        _stream_budget_checkpoint(shard_index + 1, cap, "stage 5 leakage audit (mined pairs)")
+
+    total = acc["pairs"]
+    return {
+        "contamination": {
+            "pairs_audited": total,
+            "contaminated_pairs": acc["contaminated"],
+            "contamination_pct": (100.0 * acc["contaminated"] / total) if total else 0.0,
+            "score_separation": None,
+        },
+        "near_duplicates": {
+            "query_exact_dups": acc["query_exact_dups"],
+            "positive_code_exact_dups": acc["code_exact_dups"],
+            "query_hash_dups": acc["query_hash_dups"],
+            "positive_code_hash_dups": acc["code_hash_dups"],
+        },
+    }
+
+
+def _audit_step5_plain_shard(pf: pq.ParquetFile, acc: dict, cap: int) -> None:
+    """Stream a plain (non-compact) pair shard into the Step 5 leakage audit."""
+    wanted = ["query", "positive_id", "positive_code", "negative_ids", "negative_codes", "repo"]
+    present = [name for name in wanted if name in pf.schema_arrow.names]
+    shard_state: dict = {
+        "rows_query": {},
+        "rows_code": {},
+        "exact_query": {},
+        "hash_query": {},
+        "exact_code": {},
+        "hash_code": {},
+    }
+    for batch in pf.iter_batches(batch_size=128, columns=present):
+        cols = {name: batch.column(name).to_pylist() for name in present}
+        _audit_step5_plain_columns(cols, acc, shard_state)
+        del cols
+        release_buffers()
+        check_ram_budget(cap, context="stage 5 leakage audit (mined pairs)")
+    _fold_step5_shard_state(acc, shard_state)
+    shard_state.clear()
+
+
+def _audit_step5_decoded_shard(shard: Path, acc: dict, cap: int) -> None:
+    """Leakage audit for a compact shard the fast path could not handle."""
+    if step5_codec is not None:
+        shard_state: dict = {
+            "rows_query": {},
+            "rows_code": {},
+            "exact_query": {},
+            "hash_query": {},
+            "exact_code": {},
+            "hash_code": {},
+        }
+        wanted = ["query", "positive_id", "positive_code", "negative_ids", "negative_codes", "repo"]
+        for batch in step5_codec.iter_pairs_batches(str(shard), batch_size=64):
+            names = batch.schema.names
+            cols = {
+                name: batch.column(name).to_pylist()
+                for name in wanted
+                if name in names
+            }
+            _audit_step5_plain_columns(cols, acc, shard_state)
+            del cols
+            release_buffers()
+            check_ram_budget(cap, context="stage 5 leakage audit (mined pairs)")
+        _fold_step5_shard_state(acc, shard_state)
+        return
+    warnings.warn(f"Decoding shard {shard.name} with the fallback decoder (slow)")
+    frame = decode_step5_compact_fallback(shard)
+    chunk_size = 256
+    shard_state: dict = {
+        "rows_query": {},
+        "rows_code": {},
+        "exact_query": {},
+        "hash_query": {},
+        "exact_code": {},
+        "hash_code": {},
+    }
+    for start in range(0, len(frame), chunk_size):
+        chunk = frame.iloc[start : start + chunk_size]
+        cols = {name: chunk[name].tolist() for name in frame.columns}
+        _audit_step5_plain_columns(cols, acc, shard_state)
+        del cols, chunk
+        release_buffers()
+        check_ram_budget(cap, context="stage 5 leakage audit (mined pairs)")
+    _fold_step5_shard_state(acc, shard_state)
+    del frame
+
+
+_ASCII_WS_CHARS = ("\n", "\t", "\r", "\x0b", "\x0c")
+
+
+def _canonicalize_uniques(uniques: np.ndarray) -> np.ndarray:
+    """Whitespace-collapse each distinct string once (exact ``split/join``).
+
+    Strings that already are canonical — ASCII-only, single-spaced, stripped —
+    pass through after cheap C-level checks; only the rest pay the Python
+    ``" ".join(text.split())`` normalization, preserving the exact
+    whitespace-insensitive grouping of the per-row implementation.
+    """
+    for i in range(len(uniques)):
+        text = uniques[i]
+        if (
+            text.isascii()
+            and "  " not in text
+            and all(ch not in text for ch in _ASCII_WS_CHARS)
+            and text == text.strip()
+        ):
+            continue
+        uniques[i] = " ".join(text.split())
+    return uniques
+
+
+def _fold_step67_near_dups(acc: dict, table) -> None:
+    """Fold one shard's scalar strings into the near-duplicate counters.
+
+    Rows - distinct per repository, exact on raw text and on
+    whitespace-collapsed text, matching the per-row set semantics.
+    """
+    names = set(table.column_names)
+    n = table.num_rows
+    if n == 0 or ("query" not in names and "positive_code" not in names):
+        return
+    repos = (
+        pd.Series(table["repo"].to_pylist(), dtype=object)
+        if "repo" in names
+        else pd.Series([""] * n, dtype=object)
+    )
+    for exact_key, hash_key, column in (
+        ("query_exact_dups", "query_hash_dups", "query"),
+        ("code_exact_dups", "code_hash_dups", "positive_code"),
+    ):
+        if column not in names:
+            continue
+        values = pd.Series(table[column].to_pylist(), dtype=object)
+        keep = values.notna().to_numpy()
+        if not keep.any():
+            continue
+        sub_values = values[keep]
+        row_codes, uniques = pd.factorize(sub_values, use_na_sentinel=False)
+        uniques = np.asarray(uniques, dtype=object)
+        _canonicalize_uniques(uniques)
+        group_codes = pd.factorize(pd.Series(uniques, dtype=object), use_na_sentinel=False)[0]
+        norm_codes = group_codes[row_codes]
+        repo_codes = pd.factorize(repos[keep], sort=False)[0]
+        exact_combos = np.stack([repo_codes, row_codes], axis=1)
+        acc[exact_key] += len(row_codes) - len(np.unique(exact_combos, axis=0))
+        del exact_combos
+        hash_combos = np.stack([repo_codes, norm_codes], axis=1)
+        acc[hash_key] += len(row_codes) - len(np.unique(hash_combos, axis=0))
+        del hash_combos
+
+
+def _accumulate_step67_band(
+    acc: dict,
+    ranks,
+    scores,
+    pos_scores: np.ndarray | None,
+) -> None:
+    """Vectorized hard-negative band, separation, and gap accumulation."""
+    n = len(ranks)
+    ranks = _single_arrow_array(ranks)
+    valid_list = ~np.asarray(pc.is_null(ranks).to_numpy(zero_copy_only=False), dtype=bool)
+    roff, _ = _list_offsets_and_child(ranks)
+    rlen = np.diff(roff)
+    rvals = _float64_list_child(ranks)
+    ne = int(rlen.sum())
+    band_counts_full = np.zeros(n, dtype=np.int64)
+    band_max = np.full(n, -np.inf)
+    if ne:
+        row_of = np.repeat(np.arange(n, dtype=np.int64), rlen)
+        j_idx = np.arange(ne, dtype=np.int64) - np.repeat(
+            roff[:-1] - int(roff[0]), rlen
+        )
+        band = (
+            ~np.isnan(rvals)
+            & (rvals >= _STAGE5_BAND_MIN_RANK)
+            & (rvals <= _STAGE5_BAND_MAX_RANK)
+        )
+        gathered = None
+        if scores is not None:
+            soff, _ = _list_offsets_and_child(scores)
+            slen = np.diff(soff)
+            svals = _float64_list_child(scores)
+            s_pos = np.repeat(soff[:-1], rlen) + j_idx
+            j_valid = j_idx < np.repeat(slen, rlen)
+            j_valid &= (s_pos >= 0) & (s_pos < int(soff[-1]))
+            gathered = np.full(ne, np.nan, dtype=np.float64)
+            gathered[j_valid] = svals[s_pos[j_valid]]
+            band &= ~np.isnan(gathered)
+        if band.any():
+            band_counts_full = np.bincount(row_of[band], minlength=n)
+            acc["band_ranks"].frombytes(
+                rvals[band].astype(np.int32, copy=False).tobytes()
+            )
+            if gathered is not None:
+                acc["band_scores"].frombytes(
+                    gathered[band].astype(np.float32, copy=False).tobytes()
+                )
+                masked = np.where(band, gathered, -np.inf)
+            else:
+                masked = np.where(band, rvals, -np.inf)
+            clipped = np.clip(roff[:-1] - int(roff[0]), 0, max(ne - 1, 0))
+            seg = np.maximum.reduceat(masked, clipped)
+            seg[rlen == 0] = -np.inf
+            band_max = seg
+    kept_counts = band_counts_full[valid_list] if n else band_counts_full
+    if len(kept_counts):
+        acc["band_counts"].frombytes(
+            kept_counts.astype(np.int32, copy=False).tobytes()
+        )
+    row_max = np.full(n, -np.inf)
+    row_min = np.full(n, np.inf)
+    if scores is not None:
+        soff, _ = _list_offsets_and_child(scores)
+        slen = np.diff(soff)
+        svals = _float64_list_child(scores)
+        ne_s = int(slen.sum())
+        if ne_s:
+            finite_s = ~np.isnan(svals)
+            if finite_s.any():
+                local_starts = np.clip(soff[:-1] - int(soff[0]), 0, ne_s - 1)
+                row_max = np.maximum.reduceat(np.where(finite_s, svals, -np.inf), local_starts)
+                row_max[slen == 0] = -np.inf
+                row_min = np.minimum.reduceat(np.where(finite_s, svals, np.inf), local_starts)
+                row_min[slen == 0] = np.inf
+    if pos_scores is not None:
+        pos_finite = np.isfinite(pos_scores)
+        gap_rows = pos_finite & (band_counts_full > 0)
+        if gap_rows.any():
+            gaps = pos_scores[gap_rows] - band_max[gap_rows]
+            acc["gaps"].frombytes(gaps.astype(np.float32, copy=False).tobytes())
+        sep_rows = pos_finite & (row_max > -np.inf)
+        if sep_rows.any():
+            strongest = pos_scores[sep_rows] - row_max[sep_rows]
+            weakest = pos_scores[sep_rows] - row_min[sep_rows]
+            acc["sep_strongest"].frombytes(
+                strongest.astype(np.float32, copy=False).tobytes()
+            )
+            acc["sep_weakest"].frombytes(
+                weakest.astype(np.float32, copy=False).tobytes()
+            )
+
+
+def _audit_step67_batch(batch, acc: dict) -> None:
+    """Fold one Arrow record batch into the Stage 5 audit accumulators."""
+    n = batch.num_rows
+    if n == 0:
+        return
+    names = set(batch.schema.names)
+    pos_scores = None
+    if "positive_code_score" in names:
+        pos_scores = _filled_float64(batch.column("positive_code_score"))
+        acc["pos_scores"].frombytes(
+            pos_scores.astype(np.float32, copy=False).tobytes()
+        )
+    if "positive_code_rank" in names:
+        pos_ranks = _filled_float64(batch.column("positive_code_rank"))
+        acc["pos_ranks"].frombytes(
+            pos_ranks.astype(np.float32, copy=False).tobytes()
+        )
+    rank_column = next(
+        (name for name in ("negative_code_rank", "negative_ranks") if name in names),
+        None,
+    )
+    score_column = next(
+        (name for name in ("negative_code_scores", "negative_scores") if name in names),
+        None,
+    )
+    if rank_column is not None:
+        _accumulate_step67_band(
+            acc,
+            batch.column(rank_column),
+            batch.column(score_column) if score_column is not None else None,
+            pos_scores,
+        )
+    hit = np.zeros(n, dtype=bool)
+    if "negative_ids" in names and "positive_id" in names:
+        hit |= _list_membership_hits(
+            batch.column("negative_ids"), batch.column("positive_id"), n
+        )
+    if "negative_codes" in names and "positive_code" in names:
+        hit |= _list_membership_hits(
+            batch.column("negative_codes"), batch.column("positive_code"), n
+        )
+    acc["contaminated"] += int(hit.sum())
+    acc["pairs"] += n
+
+
+def _audit_step67_shard(
+    pf: pq.ParquetFile, shard_path: Path, acc: dict, cap: int, stage_label: str
+) -> None:
+    """Stream one mined/filtered shard into the Stage 5 audit accumulators.
+
+    Numeric band/gap statistics and positive-leakage membership are computed
+    with Arrow/numpy vector operations on flattened list children; the
+    near-duplicate counters fold once per shard from a scalar-column pass so
+    Python-level string work happens once per distinct value.
+    """
+    present = [name for name in _STEP67_AUDIT_COLUMNS if name in pf.schema_arrow.names]
+    batch_size = 32 if shard_path.stat().st_size > _GIANT_SHARD_BYTES else 128
+    batch_count = 0
+    for batch in pf.iter_batches(batch_size=batch_size, columns=present):
+        _audit_step67_batch(batch, acc)
+        del batch
+        batch_count += 1
+        if batch_count % 64 == 0:
+            release_buffers()
+        check_ram_budget(cap, context=f"stage 5 audit ({stage_label})")
+    near_columns = [
+        name for name in ("repo", "query", "positive_code") if name in pf.schema_arrow.names
+    ]
+    if near_columns:
+        check_ram_budget(cap, context=f"stage 5 audit ({stage_label})")
+        table = pf.read(columns=near_columns)
+        check_ram_budget(cap, context=f"stage 5 audit ({stage_label})")
+        _fold_step67_near_dups(acc, table)
+        del table
+    release_buffers()
+
+
+def _audit_step67_stream(data_dir: Path, stage: str, suffix: str, cap: int) -> dict:
+    """Stream one mined/filtered stage into score/rank, leakage, and dup audits."""
+    acc: dict = {
+        "pairs": 0,
+        "contaminated": 0,
+        "query_exact_dups": 0,
+        "query_hash_dups": 0,
+        "code_exact_dups": 0,
+        "code_hash_dups": 0,
+        "pos_scores": _c_array("f"),
+        "pos_ranks": _c_array("f"),
+        "band_ranks": _c_array("i"),
+        "band_scores": _c_array("f"),
+        "band_counts": _c_array("i"),
+        "gaps": _c_array("f"),
+        "sep_strongest": _c_array("f"),
+        "sep_weakest": _c_array("f"),
+    }
+    shards = _stage_shard_paths(data_dir / f"{stage}_output", suffix)
+    for shard_index, shard in enumerate(shards):
+        try:
+            pf = pq.ParquetFile(str(shard))
+        except Exception as exc:
+            warnings.warn(f"Skipping unreadable shard {shard.name}: {exc}")
+            continue
+        _audit_step67_shard(pf, shard, acc, cap, stage)
+        del pf
+        release_buffers()
+        _stream_budget_checkpoint(shard_index + 1, cap, f"stage 5 audit ({stage})")
+
+    score_values = np.frombuffer(acc["pos_scores"], dtype=np.float32)
+    rank_values = np.frombuffer(acc["pos_ranks"], dtype=np.float32)
+    finite_ranks = rank_values[np.isfinite(rank_values)]
+    rank_le10_pct = None
+    rank_gt10_pct = None
+    if finite_ranks.size:
+        rank_le10_pct = float(
+            100.0 * (finite_ranks <= _STAGE5_RANK_CUTOFF).mean()
+        )
+        rank_gt10_pct = float(100.0 * (finite_ranks > _STAGE5_RANK_CUTOFF).mean())
+    hard_negative_band = (
+        _hard_negative_band_stats(
+            acc["band_ranks"], acc["band_scores"], acc["band_counts"], acc["gaps"]
+        )
+        if len(acc["band_ranks"])
+        else None
+    )
+    separation = None
+    if len(acc["sep_strongest"]):
+        separation = {
+            "positive_minus_strongest": summarize_distribution(
+                np.frombuffer(acc["sep_strongest"], dtype=np.float32),
+                name="positive_minus_strongest",
+            ),
+            "positive_minus_weakest": summarize_distribution(
+                np.frombuffer(acc["sep_weakest"], dtype=np.float32),
+                name="positive_minus_weakest",
+            ),
+        }
+    return {
+        "score_rank": {
+            "positive_code_score": summarize_distribution(
+                score_values, name="positive_code_score"
+            ),
+            "positive_code_rank": summarize_distribution(
+                rank_values, name="positive_code_rank"
+            ),
+            "rank_le10_pct": rank_le10_pct,
+            "rank_gt10_pct": rank_gt10_pct,
+            "hard_negative_band": hard_negative_band,
+        },
+        "contamination": {
+            "pairs_audited": acc["pairs"],
+            "contaminated_pairs": acc["contaminated"],
+            "contamination_pct": (
+                100.0 * acc["contaminated"] / acc["pairs"] if acc["pairs"] else 0.0
+            ),
+            "score_separation": separation,
+        },
+        "near_duplicates": {
+            "query_exact_dups": acc["query_exact_dups"],
+            "positive_code_exact_dups": acc["code_exact_dups"],
+            "query_hash_dups": acc["query_hash_dups"],
+            "positive_code_hash_dups": acc["code_hash_dups"],
+        },
+    }
+
+
+def _compute_stage5_audits(data_dir: Path, max_ram_mb: int | None = None, cache_dir: Path | None = None) -> dict:
+    """Stream Steps 5-7 into the three-part leakage audit and split feasibility."""
+    data_dir = Path(data_dir)
+    cap = configure_memory_cap(max_ram_mb)
+    result: dict = {
+        "step5": _audit_step5_stream(data_dir, cap),
+        "step6": _audit_step67_stream(data_dir, "step6", "-mined", cap),
+        "step7": _audit_step67_stream(data_dir, "step7", "-filtered", cap),
+    }
+    split: dict = {
+        "tier_balance": {},
+        "overlap_violations": 0,
+        "overlap_repos_multi_tier": 0,
+        "overlap_instances_multi_repo": 0,
+        "large_repo_dominance": None,
+    }
+    try:
+        funnel_df, _summary = build_stage1_repo_funnel(
+            data_dir, cache_dir=cache_dir, force=False, max_ram_mb=cap
+        )
+        split = audit_split_feasibility(funnel_df)
+    except FileNotFoundError:
+        pass
+    result["split_feasibility"] = split
+    return _jsonable(result)
+
+
+def load_or_compute_stage5_audits(
+    data_dir: Path,
+    cache_dir: Path | None = None,
+    force: bool = False,
+    max_ram_mb: int | None = None,
+) -> dict:
+    """Stage 5 mining/leakage audits, cached as ``stage5_audits.json``.
+
+    Streams Step 5 (contamination & near-duplicates), Step 6 (mined: scores,
+    ranks, hard-negative band), and Step 7 (filtered: post-cutoff validation)
+    one shard at a time in bounded batches, and adds repository-split
+    feasibility from the cached funnel. Missing stage directories or minimal
+    shards degrade to empty-safe results instead of raising.
+    """
+    data_dir = Path(data_dir)
+
+    def _compute() -> dict:
+        return _compute_stage5_audits(data_dir, max_ram_mb=max_ram_mb, cache_dir=cache_dir)
+
+    if cache_dir is None:
+        return _compute()
+    return load_or_compute_json_stage(
+        Path(cache_dir) / "stage5_audits.json", force=force, compute_fn=_compute
     )
