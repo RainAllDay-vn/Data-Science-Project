@@ -1,0 +1,69 @@
+% Cover page content.
+
+\noindent
+\begin{minipage}[t]{.68\textwidth}
+    \textsc{\textbf{\college}}\\
+    \small\textsc{\faculty}\\
+    \small\textsc{\department}
+\end{minipage}
+\hfill
+\begin{minipage}[t]{0.30\textwidth}
+    \raggedleft
+    {\Large\textsc{\textbf{\coursenumber}}\par}
+    \doublerule
+    \textsc{\coursetitle}
+\end{minipage}
+
+\vskip 9pt
+\hrule
+\vskip 2pt
+\hrule
+\vspace{1.4cm}
+
+\begin{center}
+    \IfFileExists{images/logo-soict-hust-1.png}{%
+        \includegraphics[scale=0.12]{images/logo-soict-hust-1.png}
+        \vspace{1.0cm}
+    }{%
+        \vspace{1.0cm}
+    }
+
+    \hrule
+    \vskip 2pt
+    \hrule
+    \vspace{1cm}
+
+    {\scshape\Huge\color{darkestred}\doctitle\par}
+    \vspace{0.8cm}
+    {\Large\textbf{\projecttitle}\par}
+    \vspace{0.4cm}
+    \textbf{Class:} \csection \qquad \textbf{Semester:} \semester
+\end{center}
+
+\vspace{0.8cm}
+
+\begin{center}
+    {\large\bfseries \groupname\par}
+    \vspace{0.3cm}
+    \renewcommand{\arraystretch}{1.25}
+    \begin{tabular*}{0.94\textwidth}{@{\extracolsep{\fill}\hspace{\tabcolsep}}lcl}
+        \toprule
+        \textbf{Name} & \textbf{Student ID} & \textbf{Email} \\
+        \midrule
+        Luong Ngoc Vu Long & 20235967 & long.lnv235967@sis.hust.edu.vn \\
+        Cao Van Dong & 20235911 & dong.cv235911@sis.hust.edu.vn \\
+        Pham Thanh Phong & 20235987 & phong.pt235987@sis.hust.edu.vn \\
+        Nguyen Ngoc Minh Hieu & 20235933 & hieu.nnm235933@sis.hust.edu.vn \\
+        Trinh Luong Viet & 20236012 & viet.tl236012@sis.hust.edu.vn \\
+        \bottomrule
+    \end{tabular*}
+
+    \vspace{0.8cm}
+    \textbf{Instructor:} \instructor
+\end{center}
+
+\vfill
+
+\begin{center}
+    \textbf{Hanoi, \reportdate}
+\end{center}
