@@ -285,6 +285,29 @@ class TestStage2PresentationAndCache(unittest.TestCase):
                 # Largest collision count is 2 packages; the x-axis must leave
                 # headroom (x2 * 1.12) so its value label is off the border.
                 self.assertAlmostEqual(fig_2b.axes[0].get_xlim()[1], 2 * 1.12)
+                self.assertEqual(
+                    fig_2a.get_suptitle(),
+                    "PyPI Repository Links: Most Packages Resolve to GitHub",
+                )
+                self.assertEqual(
+                    fig_2b.axes[0].get_title(loc="left"),
+                    "Most Shared Repositories Across PyPI Packages",
+                )
+                for _fig in captured:
+                    _titles = []
+                    if _fig.get_suptitle():
+                        _titles.append(_fig.get_suptitle())
+                    for _ax in _fig.axes:
+                        for _loc in ("left", "center", "right"):
+                            _title = _ax.get_title(loc=_loc)
+                            if _title:
+                                _titles.append(_title)
+                    for _title in _titles:
+                        self.assertNotRegex(
+                            _title,
+                            r"^\s*(?:1a|1b|1c|2a|2b|3a|3b)\s*—",
+                            msg=f"chart title still has a numbered prefix: {_title!r}",
+                        )
             finally:
                 plt.close("all")
 

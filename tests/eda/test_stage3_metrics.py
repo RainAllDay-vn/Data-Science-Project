@@ -564,6 +564,39 @@ class TestStage3PresentationAndCharts(unittest.TestCase):
         finally:
             plt.close("all")
 
+    def test_stage3_chart_titles_have_no_numbered_prefixes(self):
+        import matplotlib.pyplot as plt
+
+        with tempfile.TemporaryDirectory() as td:
+            _paths, figs = self._captured_stage3_figs(self._compact_df(), td)
+        try:
+            fig_3a, fig_3b = figs[0], figs[1]
+            self.assertEqual(
+                fig_3a.get_suptitle(),
+                "Issue Length & Patch Breadth: Typical Fixes Stay Focused",
+            )
+            self.assertEqual(
+                fig_3b.axes[0].get_title(loc="left"),
+                "Task Creation Timeline: Volume Builds Over Time",
+            )
+            titles = []
+            for fig in figs:
+                if fig.get_suptitle():
+                    titles.append(fig.get_suptitle())
+                for ax in fig.axes:
+                    for loc in ("left", "center", "right"):
+                        title = ax.get_title(loc=loc)
+                        if title:
+                            titles.append(title)
+            for title in titles:
+                self.assertNotRegex(
+                    title,
+                    r"^\s*(?:1a|1b|1c|2a|2b|3a|3b)\s*—",
+                    msg=f"chart title still has a numbered prefix: {title!r}",
+                )
+        finally:
+            plt.close("all")
+
     def test_stage3_title_sits_above_subtitle_without_overlap(self):
         import matplotlib.pyplot as plt
 
@@ -573,7 +606,7 @@ class TestStage3PresentationAndCharts(unittest.TestCase):
             ax.set_ylim(bottom=0)
             eda.set_insight_title(
                 ax,
-                "3b — Task Creation Timeline: Volume Builds Over Time",
+                "Task Creation Timeline: Volume Builds Over Time",
                 "Tasks span 2022-01-01 to 2024-01-01 (731 days; N = 3 dated tasks)",
             )
             fig.canvas.draw()

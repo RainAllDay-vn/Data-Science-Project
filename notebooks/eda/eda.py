@@ -155,9 +155,9 @@ dropped_df.set_index("Repository") if not dropped_df.empty else dropped_df
 # ### Visual Summary
 #
 # The charts below highlight three key structural properties of the corpus:
-# sharp pair pruning alongside high task-instance retention (1a), a bimodal
-# split between zero-pair and high-volume repositories (1b), and persistent
-# heavy-tail concentration even after quality filtering (1c).
+# sharp pair pruning alongside high task-instance retention, a bimodal
+# split between zero-pair and high-volume repositories, and persistent
+# heavy-tail concentration even after quality filtering.
 
 # %% [code id=d6e7f8a9]
 apply_eda_theme()

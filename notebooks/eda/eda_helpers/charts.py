@@ -102,7 +102,7 @@ def chart_source_line(n_repos: int) -> str:
 
 
 def make_stage1_charts(funnel_df: pd.DataFrame, summary: dict, out_dir: Path) -> list[Path]:
-    """Write Stage 1 funnel / tier / skew PNGs (1a, 1b, 1c); return their paths."""
+    """Write Stage 1 funnel / tier / skew PNGs; return their paths."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -184,7 +184,7 @@ def make_stage1_charts(funnel_df: pd.DataFrame, summary: dict, out_dir: Path) ->
     ax.legend(frameon=False, loc="upper right")
     set_insight_title(
         ax,
-        "1a — Corpus Funnel: Pairs & Distinct Instances",
+        "Corpus Funnel: Pairs & Distinct Instances",
         f"Filtering retains {pair_retention}% of pairs and {inst_retention}% of distinct instances (N = {n_repos:,} repos)",
     )
     ax.set_ylabel("Count")
@@ -209,7 +209,7 @@ def make_stage1_charts(funnel_df: pd.DataFrame, summary: dict, out_dir: Path) ->
         ax.text(idx, count, f"{count:,}", ha="center", va="bottom", fontsize=9)
     set_insight_title(
         ax,
-        "1b — Repository Size Tiers (Expanded Pairs per Repo)",
+        "Repository Size Tiers (Expanded Pairs per Repo)",
         f"{zero_pct:.1f}% of repos hold zero pairs while {heavy_pct:.1f}% hold >100 pairs (N = {n_repos:,} repos)",
     )
     ax.set_ylabel("Repositories")
@@ -241,7 +241,7 @@ def make_stage1_charts(funnel_df: pd.DataFrame, summary: dict, out_dir: Path) ->
     axes[0].set_ylabel("Repositories")
     axes[0].yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{int(v):,}"))
     fig.suptitle(
-        "1c — Per-Repository Pair-Count Skew Across Stages",
+        "Per-Repository Pair-Count Skew Across Stages",
         x=0.04,
         y=0.98,
         ha="left",
@@ -357,7 +357,7 @@ def make_stage2_charts(audit: dict, collisions_df: pd.DataFrame, out_dir: Path) 
         ax2.set_title("Median PyPI Rank (Lower = More Popular)", fontsize=10.5, pad=6)
         ax2.set_ylabel("Median PyPI Rank")
     fig.suptitle(
-        "2a — PyPI Repository Links: Most Packages Resolve to GitHub",
+        "PyPI Repository Links: Most Packages Resolve to GitHub",
         x=0.04,
         y=0.98,
         ha="left",
@@ -400,7 +400,7 @@ def make_stage2_charts(audit: dict, collisions_df: pd.DataFrame, out_dir: Path) 
             ax.set_xlabel("Packages Sharing Repository")
             set_insight_title(
                 ax,
-                "2b — Most Shared Repositories Across PyPI Packages",
+                "Most Shared Repositories Across PyPI Packages",
                 f"Largest repository is shared by {max(values):,} packages (N = {total:,} packages)",
             )
             path_2b = out_dir / "stage2_2b_repo_collisions.png"
@@ -553,7 +553,7 @@ def make_stage3_charts(task_metrics_df: pd.DataFrame, out_dir: Path) -> list[Pat
             f"median problem statements run {median_span}"
         )
     fig.suptitle(
-        "3a — Issue Length & Patch Breadth: Typical Fixes Stay Focused",
+        "Issue Length & Patch Breadth: Typical Fixes Stay Focused",
         x=0.04,
         y=0.98,
         ha="left",
@@ -615,7 +615,7 @@ def make_stage3_charts(task_metrics_df: pd.DataFrame, out_dir: Path) -> list[Pat
             span_days = int((latest - earliest).days)
             set_insight_title(
                 ax,
-                "3b — Task Creation Timeline: Volume Builds Over Time",
+                "Task Creation Timeline: Volume Builds Over Time",
                 f"Tasks span {earliest:%Y-%m-%d} to {latest:%Y-%m-%d} "
                 f"({span_days:,} days; N = {len(valid):,} {timeline_label})",
             )

@@ -94,6 +94,45 @@ class TestStage1ChartsSmoke(unittest.TestCase):
                 self.assertGreater(p.stat().st_size, 0, msg=f"empty {p}")
         plt.close("all")
 
+    def test_stage1_chart_titles_have_no_numbered_prefixes(self):
+        import matplotlib.pyplot as plt
+        from unittest import mock
+
+        funnel_df = _synthetic_funnel_df()
+        summary = eda.summarize_corpus_funnel(funnel_df)
+        captured = []
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(
+                plt, "close", lambda fig=None, *a, **k: captured.append(fig)
+            ):
+                paths = eda.make_stage1_charts(funnel_df, summary, Path(td))
+            self.assertEqual(len(paths), 3)
+            try:
+                titles = []
+                for fig in captured:
+                    if fig.get_suptitle():
+                        titles.append(fig.get_suptitle())
+                    for ax in fig.axes:
+                        for loc in ("left", "center", "right"):
+                            title = ax.get_title(loc=loc)
+                            if title:
+                                titles.append(title)
+                for title in titles:
+                    self.assertNotRegex(
+                        title,
+                        r"^\s*(?:1a|1b|1c|2a|2b|3a|3b)\s*—",
+                        msg=f"chart title still has a numbered prefix: {title!r}",
+                    )
+                self.assertIn("Corpus Funnel: Pairs & Distinct Instances", titles)
+                self.assertIn(
+                    "Repository Size Tiers (Expanded Pairs per Repo)", titles
+                )
+                self.assertIn(
+                    "Per-Repository Pair-Count Skew Across Stages", titles
+                )
+            finally:
+                plt.close("all")
+
     def test_chart_source_lines_have_no_manifest_attribution(self):
         import matplotlib.pyplot as plt
 
@@ -113,7 +152,7 @@ class TestStage1ChartsSmoke(unittest.TestCase):
             ax.set_ylim(bottom=0)
             eda.set_insight_title(
                 ax,
-                "1a — Corpus Funnel: Pairs & Distinct Instances",
+                "Corpus Funnel: Pairs & Distinct Instances",
                 "Filtering retains 24.1% of pairs (N = 7,661 repos)",
             )
             fig.canvas.draw()
