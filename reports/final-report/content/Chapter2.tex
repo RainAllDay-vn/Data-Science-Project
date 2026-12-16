@@ -1,0 +1,20 @@
+\chapter{Data Collection and Representation}
+
+\section{Data Requirements}
+\guide{Define a usable issue, its linked pull request, the base commit and the set of candidate functions.}
+
+\section{PyPI and GitHub Sources}
+The project dataset is SWE-Rank~\cite{swerank}.
+\guide{Describe package selection, repository URL checks and the criteria for linking merged pull requests to issues. Report counts at each step.}
+
+\section{Integration and Cleaning}
+\guide{Explain how records are joined and deduplicated. Document missing links, parsing failures and the treatment of code blocks and tracebacks.}
+
+\section{Function Extraction and Relevance Labels}
+\guide{Trace a patch back to functions in the base commit. Explain how tests, additions, deletions and changes outside functions affect eligibility.}
+
+\section{Exploratory Analysis and Label Quality}
+\guide{Plot issue length, candidate counts and functions changed per fix. Audit a sample of labels and explain which filters the evidence supports.}
+
+\section{Training Examples and Hard Negatives}
+\guide{Show one query, a changed function and a plausible unchanged candidate. Explain negative selection and the risk of false negatives.}

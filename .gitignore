@@ -54,4 +54,4 @@ data/
 STOP_*
 
 tmp/
-
+*.pdf
