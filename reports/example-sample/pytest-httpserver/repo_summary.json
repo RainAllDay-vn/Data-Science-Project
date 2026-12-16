@@ -1,0 +1,21 @@
+{
+  "repository": "pytest-httpserver",
+  "pipeline_funnel": {
+    "step5_input_tasks": 17,
+    "step5_output_candidate_pairs": 2,
+    "step6_output_mined_triples": 2,
+    "step7_output_filtered_instances": 2,
+    "retention_rate_step6_to_step7": "100.0%"
+  },
+  "drive_file_ids": {
+    "step5_output_pairs_file_id": "1ZlPIPNjxL2H-DKCLEBaMWUEs2k5W4x-n",
+    "step6_output_mined_file_id": "1zNvwBcFfwCJifaNX8qKxcjhzqmWLb3hp",
+    "step7_output_filtered_file_id": "1S1cXGdxZbYrfBFS3gy1BG4HdFdKV7So1"
+  },
+  "generated_json_files": [
+    "step5_input_task_instances.json",
+    "step5_output_candidate_pairs.json",
+    "step6_output_mined_triples.json",
+    "step7_output_filtered_dataset.json"
+  ]
+}

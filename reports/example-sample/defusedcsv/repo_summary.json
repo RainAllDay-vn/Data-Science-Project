@@ -1,0 +1,21 @@
+{
+  "repository": "defusedcsv",
+  "pipeline_funnel": {
+    "step5_input_tasks": 2,
+    "step5_output_candidate_pairs": 6,
+    "step6_output_mined_triples": 6,
+    "step7_output_filtered_instances": 5,
+    "retention_rate_step6_to_step7": "83.3%"
+  },
+  "drive_file_ids": {
+    "step5_output_pairs_file_id": "18J7OO5JYD31B66IY3WjBMBPxyUQnrlV1",
+    "step6_output_mined_file_id": "1Uj5cXfM_Be4OeA8Uq2zRs4GKKpdV_NsV",
+    "step7_output_filtered_file_id": "1MBLEcIQfoySTEsKBPW5ysnjE1ZY0LapU"
+  },
+  "generated_json_files": [
+    "step5_input_task_instances.json",
+    "step5_output_candidate_pairs.json",
+    "step6_output_mined_triples.json",
+    "step7_output_filtered_dataset.json"
+  ]
+}

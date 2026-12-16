@@ -1,0 +1,21 @@
+{
+  "repository": "nodejs-wheel",
+  "pipeline_funnel": {
+    "step5_input_tasks": 9,
+    "step5_output_candidate_pairs": 15,
+    "step6_output_mined_triples": 15,
+    "step7_output_filtered_instances": 5,
+    "retention_rate_step6_to_step7": "33.3%"
+  },
+  "drive_file_ids": {
+    "step5_output_pairs_file_id": "1cRQmrjlQNJiagvgOvZHuQjwOYuJOVnUC",
+    "step6_output_mined_file_id": "1rOzHzcYuWaz38VuwyulnZMJq5nWX1Ne-",
+    "step7_output_filtered_file_id": "1qB8APCu32ldwjwtA1zW8lNiJ3OhIcQfx"
+  },
+  "generated_json_files": [
+    "step5_input_task_instances.json",
+    "step5_output_candidate_pairs.json",
+    "step6_output_mined_triples.json",
+    "step7_output_filtered_dataset.json"
+  ]
+}

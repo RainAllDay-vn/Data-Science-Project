@@ -1,0 +1,54 @@
+[
+  {
+    "instance_id": "csernazs__pytest-httpserver-70",
+    "repo": "csernazs/pytest-httpserver",
+    "base_commit": "8a57b9f13e5431e197ca929062622c8c63d10413",
+    "query": "Try poetry\nLook at poetry, how much it developed during the years and how it feels to abandon setup.py and its friends.\r\n\n",
+    "positive_id": "scripts/release.py/parse_version",
+    "positive_code": "scripts/release.py/parse_version\ndef parse_version():\n    with Path(\"setup.py\").open() as infile:\n        for line in infile:\n            if m := re.match(r\"VERSION\\s*=\\s*\\\"(.*)\\\"$\", line):\n                return m.groups()[0]",
+    "positive_code_score": 122.5625,
+    "positive_code_rank": 0,
+    "negative_ids": [
+      "doc_2",
+      "doc_0"
+    ],
+    "negative_codes": [
+      "scripts/release.py/make\ndef make(*args):\n    return subprocess.check_call([\"make\"] + list(args))",
+      "scripts/release.py/bump_version\ndef bump_version(path: Path, prefix_list: Iterable[str], current_version: str, new_version: str):\n    prefixes = tuple(prefix_list)\n    lines = []\n    for line in path.open():\n        if line.startswith(prefixes):\n            line = line.replace(current_version, new_version)\n        lines.append(line)\n\n    path.write_text(\"\".join(lines))"
+    ],
+    "negative_code_scores": [
+      67.8125,
+      50.9375
+    ],
+    "negative_code_rank": [
+      3,
+      4
+    ]
+  },
+  {
+    "instance_id": "csernazs__pytest-httpserver-70",
+    "repo": "csernazs/pytest-httpserver",
+    "base_commit": "8a57b9f13e5431e197ca929062622c8c63d10413",
+    "query": "Try poetry\nLook at poetry, how much it developed during the years and how it feels to abandon setup.py and its friends.\r\n\n",
+    "positive_id": "scripts/release.py/main",
+    "positive_code": "scripts/release.py/main\ndef main():\n    parser = argparse.ArgumentParser()\n    parser.add_argument(\"new_version\", help=\"Version to release\")\n\n    args = parser.parse_args()\n    new_version: str = args.new_version\n\n    current_version = parse_version()\n    if current_version is None:\n        raise UsageError(\"Unable to parse version\")\n\n    print(f\"Current version: {current_version}\")\n\n    if current_version == new_version:\n        raise UsageError(\"Current version is the same as new version\")\n\n    check_changelog()\n\n    bump_version(Path(\"setup.py\"), [\"VERSION\"], current_version, new_version)\n    bump_version(Path(\"doc/conf.py\"), [\"version\"], current_version, new_version)\n\n    git(\"add\", \"setup.py\", \"doc/conf.py\")\n    git(\"commit\", \"-m\", \"Version bump to {}\".format(new_version))\n    git(\"tag\", new_version)\n    make(\"changes\")\n    git(\"add\", \"CHANGES.rst\")\n    git(\"commit\", \"-m\", \"CHANGES.rst: add release notes for {}\".format(new_version))\n    git(\"tag\", \"-f\", new_version)",
+    "positive_code_score": 140.625,
+    "positive_code_rank": 0,
+    "negative_ids": [
+      "doc_2",
+      "doc_0"
+    ],
+    "negative_codes": [
+      "scripts/release.py/make\ndef make(*args):\n    return subprocess.check_call([\"make\"] + list(args))",
+      "scripts/release.py/bump_version\ndef bump_version(path: Path, prefix_list: Iterable[str], current_version: str, new_version: str):\n    prefixes = tuple(prefix_list)\n    lines = []\n    for line in path.open():\n        if line.startswith(prefixes):\n            line = line.replace(current_version, new_version)\n        lines.append(line)\n\n    path.write_text(\"\".join(lines))"
+    ],
+    "negative_code_scores": [
+      67.8125,
+      50.9375
+    ],
+    "negative_code_rank": [
+      3,
+      4
+    ]
+  }
+]

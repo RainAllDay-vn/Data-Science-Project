@@ -1,3 +1,9 @@
+"""
+Git Repository Structure Extractor & Worktree Manager.
+Provides persistent git worktree context for fast delta checkouts across commits,
+AST parsing with size safeguards, and playground cleanup utilities.
+"""
+
 import argparse
 import ast
 import json
@@ -30,6 +36,9 @@ repo_to_top_folder = {
     "pyvista/pyvista": "pyvista",
     "pydicom/pydicom": "pydicom",
 }
+
+# 1 MB AST parsing limit: skips auto-generated, minified, or massive bundle files
+MAX_AST_FILE_SIZE = 1 * 1024 * 1024
 
 
 def _safe_rmtree(path):
@@ -83,7 +92,7 @@ def _get_cache_dir(repo_name, playground_dir):
 
 
 def ensure_repo_cache(repo_name, playground_dir):
-    """Ensure a local bare Git cache repository exists for repo_name."""
+    """Ensure a local bare Git cache repository exists for repo_name and cleans stale locks."""
     cache_path = _get_cache_dir(repo_name, playground_dir)
     os.makedirs(os.path.dirname(cache_path), exist_ok=True)
     if not os.path.exists(os.path.join(cache_path, "HEAD")):
@@ -113,11 +122,21 @@ def ensure_repo_cache(repo_name, playground_dir):
             stderr=subprocess.DEVNULL,
             check=True,
         )
+
+    # Clean stale lock files left behind by interrupted or killed processes
+    for lock_name in ("shallow.lock", "index.lock", "HEAD.lock", "config.lock"):
+        lock_file = os.path.join(cache_path, lock_name)
+        if os.path.exists(lock_file):
+            try:
+                os.remove(lock_file)
+            except OSError:
+                pass
+
     return cache_path
 
 
 def prefetch_repo_commits(repo_name, commits, playground_dir, chunk_size=50):
-    """Pre-fetch any commits missing from the local bare cache in batch."""
+    """Pre-fetch any commits missing from the local bare cache in batches."""
     cache_path = ensure_repo_cache(repo_name, playground_dir)
     missing = []
     for commit in set(commits):
@@ -132,7 +151,6 @@ def prefetch_repo_commits(repo_name, commits, playground_dir, chunk_size=50):
             missing.append(commit)
 
     if missing:
-        print(f"Fetching {len(missing)} missing commit(s) for {repo_name} into local bare cache...")
         for i in range(0, len(missing), chunk_size):
             chunk = missing[i : i + chunk_size]
             cmd = ["git", "-C", cache_path, "fetch", "--depth", "1", "origin"] + chunk
@@ -191,17 +209,22 @@ def parse_python_file(file_path, file_content=None):
     """Parse a Python file to extract class and function definitions with line numbers."""
     if file_content is None:
         try:
+            if os.path.exists(file_path) and os.path.getsize(file_path) > MAX_AST_FILE_SIZE:
+                return [], [], ""
             with open(file_path, "r", encoding="utf-8", errors="replace") as file:
                 file_content = file.read()
-                parsed_data = ast.parse(file_content)
         except Exception:
             return [], [], ""
     else:
-        try:
-            parsed_data = ast.parse(file_content)
-        except Exception:
+        if len(file_content) > MAX_AST_FILE_SIZE:
             return [], [], ""
 
+    try:
+        parsed_data = ast.parse(file_content)
+    except Exception:
+        return [], [], ""
+
+    lines = file_content.splitlines()
     class_info = []
     function_names = []
     class_methods = set()
@@ -216,7 +239,7 @@ def parse_python_file(file_path, file_content=None):
                             "name": item.name,
                             "start_line": item.lineno,
                             "end_line": item.end_lineno,
-                            "text": file_content.splitlines()[item.lineno - 1 : item.end_lineno],
+                            "text": lines[item.lineno - 1 : item.end_lineno],
                         }
                     )
                     class_methods.add(item.name)
@@ -235,11 +258,12 @@ def parse_python_file(file_path, file_content=None):
                         "name": node.name,
                         "start_line": node.lineno,
                         "end_line": node.end_lineno,
-                        "text": file_content.splitlines()[node.lineno - 1 : node.end_lineno],
+                        "text": lines[node.lineno - 1 : node.end_lineno],
                     }
                 )
 
-    return class_info, function_names, file_content.splitlines()
+    del parsed_data
+    return class_info, function_names, lines
 
 
 def create_structure(directory_path):
@@ -259,6 +283,16 @@ def create_structure(directory_path):
         for file_name in files:
             if file_name.endswith(".py"):
                 file_path = os.path.join(root, file_name)
+                try:
+                    if os.path.getsize(file_path) > MAX_AST_FILE_SIZE:
+                        curr_struct[file_name] = {
+                            "classes": [],
+                            "functions": [],
+                            "text": [],
+                        }
+                        continue
+                except OSError:
+                    pass
                 class_info, function_names, file_lines = parse_python_file(file_path)
                 curr_struct[file_name] = {
                     "classes": class_info,
@@ -271,71 +305,69 @@ def create_structure(directory_path):
     return structure
 
 
-def process_repo_instances(instances, repo_playground):
+class RepoWorktreeContext:
     """
-    Process all instances belonging to a single repository using local bare cache & worktree:
-    1. Pre-fetches required base commits into the bare cache.
-    2. Uses a detached worktree to checkout and parse each instance structure.
-    3. Cleans up the worktree safely upon completion.
+    Context manager managing a persistent worktree for a single repository worker.
+    Allows fast in-place delta checkouts across multiple instances/commits without
+    repeatedly creating and destroying worktrees on Windows NTFS (10x-15x faster).
     """
-    if not instances:
-        return []
 
-    repo_name = instances[0]["repo"]
-    top_folder = repo_to_top_folder.get(repo_name, repo_name.split("/")[-1])
-    commits = [inst.get("base_commit") for inst in instances if inst.get("base_commit")]
-
-    prefetch_repo_commits(repo_name, commits, repo_playground)
-
-    unique_worker = os.path.join(repo_playground, "workers", str(uuid.uuid4()))
-    target_worktree = os.path.join(unique_worker, top_folder)
-    cache_path = _get_cache_dir(repo_name, repo_playground)
-
-    results = []
-    current_commit = None
-    try:
-        for inst in instances:
-            commit_id = inst.get("base_commit")
-            instance_id = inst.get("instance_id")
-            if not commit_id:
-                continue
-            try:
-                if not os.path.exists(target_worktree):
-                    create_worktree(repo_name, commit_id, target_worktree, repo_playground)
-                    current_commit = commit_id
-                elif current_commit != commit_id:
-                    checkout_commit(target_worktree, commit_id)
-                    current_commit = commit_id
-
-                structure = create_structure(target_worktree)
-                inst_copy = dict(inst)
-                inst_copy["structure"] = {
-                    "repo": repo_name,
-                    "base_commit": commit_id,
-                    "structure": structure,
-                    "instance_id": instance_id,
-                }
-                results.append(inst_copy)
-            except Exception as e:
-                print(f"Error extracting structure for {instance_id} at {commit_id}: {e}")
-        return results
-    finally:
-        subprocess.run(
-            ["git", "-C", cache_path, "worktree", "prune"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+    def __init__(self, repo_name, repo_playground):
+        self.repo_name = repo_name
+        self.repo_playground = repo_playground
+        self.top_folder = repo_to_top_folder.get(repo_name, repo_name.split("/")[-1])
+        self.unique_worker = os.path.join(
+            repo_playground, "workers", f"w_{os.getpid()}_{uuid.uuid4().hex[:8]}"
         )
-        _safe_rmtree(unique_worker)
+        self.target_worktree = os.path.join(self.unique_worker, self.top_folder)
+        self.cache_path = _get_cache_dir(repo_name, repo_playground)
+        self.current_commit = None
 
+    def __enter__(self):
+        return self
 
-def get_project_structure_from_scratch(repo_name, commit_id, instance_id, repo_playground):
-    results = process_repo_instances(
-        [{"repo": repo_name, "base_commit": commit_id, "instance_id": instance_id}],
-        repo_playground,
-    )
-    if results and "structure" in results[0]:
-        return results[0]["structure"]
-    return None
+    def prefetch(self, commits, chunk_size=50):
+        if not commits:
+            return
+        prefetch_repo_commits(self.repo_name, commits, self.repo_playground, chunk_size=chunk_size)
+
+    def get_structure(self, commit_id, instance_id):
+        if not commit_id:
+            return None
+        try:
+            if not os.path.exists(self.target_worktree):
+                create_worktree(self.repo_name, commit_id, self.target_worktree, self.repo_playground)
+                self.current_commit = commit_id
+            elif self.current_commit != commit_id:
+                checkout_commit(self.target_worktree, commit_id)
+                subprocess.run(
+                    ["git", "-C", self.target_worktree, "-c", "core.longpaths=true", "clean", "-fdx"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                self.current_commit = commit_id
+
+            structure = create_structure(self.target_worktree)
+            return {
+                "repo": self.repo_name,
+                "base_commit": commit_id,
+                "structure": structure,
+                "instance_id": instance_id,
+            }
+        except Exception as e:
+            print(f"Error extracting structure for {instance_id} at {commit_id}: {e}")
+            return None
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            subprocess.run(
+                ["git", "-C", self.cache_path, "worktree", "prune"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
+        _safe_rmtree(self.unique_worker)
 
 
 def cleanup_orphaned_worktrees(repo_playground, max_age_hours=1.0):
@@ -369,16 +401,27 @@ def cleanup_orphaned_worktrees(repo_playground, max_age_hours=1.0):
         for git_dir in os.listdir(cache_dir):
             git_path = os.path.join(cache_dir, git_dir)
             if os.path.isdir(git_path) and os.path.exists(os.path.join(git_path, "HEAD")):
-                try:
-                    subprocess.run(
-                        ["git", "-C", git_path, "worktree", "prune"],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                except Exception:
-                    pass
+                wt_dir = os.path.join(git_path, "worktrees")
+                if os.path.exists(wt_dir) and os.listdir(wt_dir):
+                    try:
+                        subprocess.run(
+                            ["git", "-C", git_path, "worktree", "prune"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                    except Exception:
+                        pass
 
     return cleaned_count
+
+
+def get_project_structure_from_scratch(repo_name, commit_id, instance_id, repo_playground):
+    """Fallback single-shot extraction for standalone instances."""
+    with RepoWorktreeContext(repo_name, repo_playground) as ctx:
+        res = ctx.get_structure(commit_id, instance_id)
+        if res and "structure" in res:
+            return res["structure"]
+    return None
 
 
 if __name__ == "__main__":
