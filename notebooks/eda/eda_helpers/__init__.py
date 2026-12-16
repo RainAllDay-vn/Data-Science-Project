@@ -2,11 +2,13 @@
 
 Public API: data discovery + stage loaders (:mod:`eda_helpers.loaders`), pure
 analysis metrics (:mod:`eda_helpers.metrics`), the Matplotlib theme + Stage 1
-charts (:mod:`eda_helpers.charts`), and the strict RAM-budget helpers
-(:mod:`eda_helpers.memory`). Every Stage 1 statistic is computed directly
-from the Parquet shards on disk — no gdrive manifests are read anywhere.
-Importing this package has zero side effects: no filesystem I/O beyond
-``Path.exists()`` probes, no ``google.colab``, and no ``matplotlib`` import.
+charts (:mod:`eda_helpers.charts`), the strict RAM-budget helpers
+(:mod:`eda_helpers.memory`), and the one-call Stages 1-6 runner
+(:func:`eda_helpers.driver.run_all_stages`). Every Stage 1 statistic is
+computed directly from the Parquet shards on disk — no gdrive manifests are
+read anywhere. Importing this package has zero side effects: no filesystem
+I/O beyond ``Path.exists()`` probes, no ``google.colab``, and no
+``matplotlib`` import.
 """
 
 from .charts import (
@@ -22,6 +24,7 @@ from .charts import (
     make_stage5_charts,
     set_insight_title,
 )
+from .driver import _RUN_NOTEBOOK, run_all_stages
 from .loaders import (
     DATA_DIR,
     EDA_CACHE_DIR,
@@ -107,6 +110,7 @@ __all__ = [
     "MemoryBudgetExceeded",
     "SELECTED_REPOS",
     "TIER_LABELS",
+    "_RUN_NOTEBOOK",
     "apply_eda_theme",
     "assign_repo_tier",
     "audit_near_duplicates",
@@ -165,6 +169,7 @@ __all__ = [
     "patch_breadth_stats",
     "presentation_dirs",
     "resolve_data_dir",
+    "run_all_stages",
     "scan_stage_shards",
     "scan_upstream_stage_counts",
     "set_insight_title",

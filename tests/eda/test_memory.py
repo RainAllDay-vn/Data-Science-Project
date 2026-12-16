@@ -171,6 +171,38 @@ class TestZeroSideEffectImport(unittest.TestCase):
             self.assertFalse((Path(td) / "eda_cache").exists())
             self.assertTrue(EDA_HELPERS_INIT.exists())
 
+    def test_driver_import_exports_runner_with_no_side_effects(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as td:
+            fresh_data = Path(td) / "fresh_data"
+            fresh_data.mkdir()
+            probe = (
+                "import sys, json, os;"
+                "os.environ['DS_DATA_DIR'] = %r;"
+                "os.chdir(%r);"
+                "sys.path.insert(0, %r);"
+                "import eda_helpers as eda;"
+                "import eda_helpers.driver as driver;"
+                "print(json.dumps({"
+                "'colab': any(k.startswith('google.colab') for k in sys.modules),"
+                "'matplotlib': 'matplotlib' in sys.modules,"
+                "'run_notebook': eda._RUN_NOTEBOOK,"
+                "'runner_callable': callable(eda.run_all_stages),"
+                "'flag_shared': eda._RUN_NOTEBOOK is driver._RUN_NOTEBOOK,"
+                "'cache_created': os.path.exists("
+                "os.path.join(os.environ['DS_DATA_DIR'], 'eda_cache'))}))"
+                % (str(fresh_data), td, str(EDA_DIR))
+            )
+            r = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn('"colab": false', r.stdout)
+            self.assertIn('"matplotlib": false', r.stdout)
+            self.assertIn('"run_notebook": false', r.stdout)
+            self.assertIn('"runner_callable": true', r.stdout)
+            self.assertIn('"flag_shared": true', r.stdout)
+            self.assertIn('"cache_created": false', r.stdout)
+            self.assertFalse((fresh_data / "eda_cache").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
