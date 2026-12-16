@@ -244,7 +244,13 @@ Repositories with No Mined Tasks                              40.6%
 Repositories with No Expanded Pairs                           40.6%
 ```
 
-## Cell 35 (`7a8b9c0e`, In [22])
+## Cell 33 (`6f7a8b9c`, In [21])
+
+![cell 33 output](eda_assets/cell_33_0.png)
+
+![cell 33 output](eda_assets/cell_33_1.png)
+
+## Cell 37 (`7a8b9c0e`, In [23])
 
 ```text
                                           Mined Pairs Expanded Pairs Filtered Pairs
@@ -259,7 +265,7 @@ Hard Negatives per Pair — Median                    —             23        
 Positive-minus-Hard-Negative Gap — Median           —          -80.9           10.5
 ```
 
-## Cell 36 (`7b9c0d1f`, In [23])
+## Cell 38 (`7b9c0d1f`, In [24])
 
 ```text
                                                Mined Pairs Expanded Pairs Filtered Pairs
@@ -274,7 +280,7 @@ Duplicate Target Code (Whitespace-Insensitive)      42,328         42,205       
 Positive-minus-Strongest-Negative Gap — Median           —         -113.4           10.5
 ```
 
-## Cell 37 (`7c0d1e2a`, In [24])
+## Cell 39 (`7c0d1e2a`, In [25])
 
 ```text
                                                                           Value
@@ -288,4 +294,30 @@ Filtered Instances in Large + Heavy Repositories                          92.6%
 Instances Spanning Multiple Repositories                                      0
 Repositories Spanning Multiple Tiers                                          0
 Split Overlap Verdict                             Clean — no overlap violations
+```
+
+## Cell 41 (`7f0a1b2c`, In [26])
+
+![cell 41 output](eda_assets/cell_41_0.png)
+
+![cell 41 output](eda_assets/cell_41_1.png)
+
+## Cell 44 (`8b0c1d2e`, In [27])
+
+```text
+                                                                                     Observed Signal  \
+Pipeline Stage                                                                                         
+1. Corpus Funnel     893,467 mined pairs shrink to 214,489 filtered examples; 24.1% of expanded p...   
+2. Sourcing & Links  86.5% of 11,000 packages resolve to a GitHub repository; 7,766 distinct repo...   
+3. Tasks & Patches   Median problem statement runs 131 words against 7 hint words; 50.4% of tasks...   
+4. Function Pools    A typical fix modifies 2 functions (90th percentile 10); negative pools hold...   
+5. Cutoffs & Splits  24.3% of expanded pairs reach the top-10 cutoff before filtering versus 100....   
+
+                                                                          Engineering Recommendation  
+Pipeline Stage                                                                                        
+1. Corpus Funnel     Corpus funnel: size training and evaluation budgets around the 214,489 examp...  
+2. Sourcing & Links  Sourcing: deduplicate the 282 multi-package repositories before scraping so ...  
+3. Tasks & Patches   Task assembly: build retrieval prompts from the full problem statement rathe...  
+4. Function Pools    Pair mining: group training examples by task instance, since one issue commo...  
+5. Cutoffs & Splits  Quality gates: keep the top-10 relevance cutoff and re-run the contamination...
 ```

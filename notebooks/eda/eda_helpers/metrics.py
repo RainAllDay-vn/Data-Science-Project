@@ -1708,3 +1708,437 @@ def format_split_feasibility_table(split_or_audits: dict | None) -> pd.DataFrame
         ),
     ]
     return pd.DataFrame(rows, columns=["Split Check", "Value"])
+
+
+# ---------------------------------------------------------------------------
+# Engineering recommendations (plain-English synthesis across all stages)
+# ---------------------------------------------------------------------------
+
+_STAGE_RECOMMENDATION_ORDER: list[tuple[str, str]] = [
+    ("stage1", "1. Corpus Funnel"),
+    ("stage2", "2. Sourcing & Links"),
+    ("stage3", "3. Tasks & Patches"),
+    ("stage4", "4. Function Pools"),
+    ("stage5", "5. Cutoffs & Splits"),
+]
+
+_STAGE_PAYLOAD_WRAPPER_KEYS = frozenset(
+    {
+        "summary",
+        "stage2",
+        "stage3",
+        "stage4",
+        "stage5",
+        "task_table",
+        "pool_stats",
+        "audits",
+        "audit",
+    }
+)
+
+
+def _recommendation_payload(value):
+    """Unwrap single-key stage wrappers (e.g. ``{"summary": {...}}``) to data."""
+    if isinstance(value, pd.DataFrame):
+        return value
+    if not isinstance(value, dict) or not value:
+        return {}
+    if len(value) == 1 and next(iter(value)) in _STAGE_PAYLOAD_WRAPPER_KEYS:
+        return _recommendation_payload(next(iter(value.values())))
+    return value
+
+
+def _rec_count(value) -> str | None:
+    """Comma-formatted integer for a metric, or None when missing/invalid."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not np.isfinite(number):
+        return None
+    return f"{int(round(number)):,}"
+
+
+def _rec_pct(value, already_pct: bool = False) -> str | None:
+    """Percentage string for a metric; fractions below 1 are scaled by 100."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not np.isfinite(number):
+        return None
+    if not already_pct and 0.0 < number <= 1.0 + 1e-12:
+        number *= 100.0
+    return f"{number:.1f}%"
+
+
+def _rec_median(stats: object, key: str = "median"):
+    if isinstance(stats, dict):
+        sub = stats.get(key)
+        if isinstance(sub, dict):
+            return sub.get("median")
+    return None
+
+
+def _rec_stage3_stats(payload):
+    """Normalize a Stage 3 payload (frame or summary dict) to issue/patch stats."""
+    if isinstance(payload, pd.DataFrame):
+        frame = payload
+        if "stage" in frame.columns and (frame["stage"] == "deduplicated").any():
+            frame = frame.loc[frame["stage"] == "deduplicated"]
+        return summarize_task_metric_frame(frame)
+    if isinstance(payload, dict):
+        inner = payload.get("task_table")
+        if isinstance(inner, pd.DataFrame):
+            return _rec_stage3_stats(inner)
+        if isinstance(payload.get("issue"), dict):
+            return payload
+    return {}
+
+
+def _recommendation_stage1(payload) -> tuple[str, str]:
+    summary = payload if isinstance(payload, dict) else {}
+    step5 = summary.get("step5") or {}
+    step7 = summary.get("step7") or {}
+    attrition = summary.get("attrition") or {}
+    mined = _rec_count(step5.get("total_pairs"))
+    filtered = _rec_count(step7.get("total_pairs"))
+    pair_retention = _rec_pct(
+        attrition.get("pair_retention_pct_step6_to_step7"), already_pct=True
+    )
+    instance_retention = _rec_pct(
+        attrition.get("instance_retention_pct_step6_to_step7"), already_pct=True
+    )
+
+    signal_parts: list[str] = []
+    if mined and filtered:
+        signal_parts.append(f"{mined} mined pairs shrink to {filtered} filtered examples")
+    elif filtered:
+        signal_parts.append(f"{filtered} examples survive quality filtering")
+    if pair_retention is not None:
+        signal_parts.append(f"{pair_retention} of expanded pairs survive quality filtering")
+    if instance_retention is not None:
+        signal_parts.append(f"{instance_retention} of task instances are retained")
+    signal = "; ".join(signal_parts) if signal_parts else "funnel metrics pending"
+
+    rec_parts: list[str] = []
+    if filtered:
+        rec_parts.append(
+            f"size training and evaluation budgets around the {filtered} examples "
+            "that survive quality filtering"
+        )
+    if pair_retention is not None:
+        rec_parts.append(
+            f"treat the {pair_retention} pass rate as the real dataset boundary "
+            "rather than the mined volume"
+        )
+    if instance_retention is not None:
+        rec_parts.append(
+            f"keep the broader issue coverage in mind since {instance_retention} "
+            "of task instances survive even as pairs are pruned"
+        )
+    if not rec_parts:
+        rec_parts.append(
+            "treat quality filtering as the true dataset boundary when planning "
+            "compute and annotation"
+        )
+    recommendation = "Corpus funnel: " + ", and ".join(rec_parts) + "."
+    return signal, recommendation
+
+
+def _recommendation_stage2(payload) -> tuple[str, str]:
+    payload = payload if isinstance(payload, dict) else {}
+    audit = payload.get("audit")
+    audit = audit if isinstance(audit, dict) else payload
+    total = _rec_count(audit.get("total_packages"))
+    retention = _rec_pct(audit.get("retention_rate"))
+    distinct = _rec_count(audit.get("unique_owner_repos"))
+    collisions = payload.get("collisions")
+    shared = None
+    if (
+        isinstance(collisions, pd.DataFrame)
+        and not collisions.empty
+        and "package_count" in collisions.columns
+    ):
+        counts = pd.to_numeric(collisions["package_count"], errors="coerce").dropna()
+        shared = _rec_count(int((counts > 1).sum()))
+
+    signal_parts: list[str] = []
+    if retention is not None:
+        scope = f" of {total} packages" if total else ""
+        signal_parts.append(f"{retention}{scope} resolve to a GitHub repository")
+    if distinct is not None:
+        signal_parts.append(f"{distinct} distinct repositories are covered")
+    if shared is not None:
+        signal_parts.append(f"{shared} repositories are claimed by more than one package")
+    signal = "; ".join(signal_parts) if signal_parts else "link-audit metrics pending"
+
+    rec_parts: list[str] = []
+    if shared is not None and shared != "0":
+        rec_parts.append(
+            f"deduplicate the {shared} multi-package repositories before scraping "
+            "so one codebase is not ingested repeatedly"
+        )
+    if retention is not None:
+        rec_parts.append(
+            f"trust repository-link resolution at the {retention} rate when "
+            "sourcing additional packages"
+        )
+    if not rec_parts:
+        rec_parts.append(
+            "deduplicate packages that share one repository before scraping and "
+            "verify link resolution before each sourcing run"
+        )
+    recommendation = "Sourcing: " + ", and ".join(rec_parts) + "."
+    return signal, recommendation
+
+
+def _recommendation_stage3(payload) -> tuple[str, str]:
+    stats = _rec_stage3_stats(payload)
+    issue = stats.get("issue") or {}
+    patch = stats.get("patch") or {}
+    words_median = _rec_median(issue, "problem_statement_words")
+    hints_median = _rec_median(issue, "hints_text_words")
+    files_median = _rec_median(patch, "files_changed")
+    added_median = _rec_median(patch, "lines_added")
+    deleted_median = _rec_median(patch, "lines_deleted")
+    short_hints = (issue.get("short_rates") or {}).get("hints_text")
+
+    signal_parts: list[str] = []
+    if words_median is not None:
+        text = f"median problem statement runs {_rec_count(words_median)} words"
+        if hints_median is not None:
+            text += f" against {_rec_count(hints_median)} hint words"
+        signal_parts.append(text)
+    if short_hints is not None:
+        pct = _rec_pct(short_hints, already_pct=True)
+        if pct is not None:
+            signal_parts.append(f"{pct} of tasks carry hints shorter than 50 characters")
+    if files_median is not None:
+        text = f"a typical fix touches {_rec_count(files_median)} files"
+        if added_median is not None and deleted_median is not None:
+            text += (
+                f" ({_rec_count(added_median)} lines added, "
+                f"{_rec_count(deleted_median)} deleted)"
+            )
+        signal_parts.append(text)
+    signal = "; ".join(signal_parts) if signal_parts else "task metrics pending"
+
+    rec_parts: list[str] = []
+    if short_hints is not None and float(short_hints) >= 40.0:
+        rec_parts.append(
+            "build retrieval prompts from the full problem statement rather than "
+            "hints, which are missing or thin for most tasks"
+        )
+    elif words_median is not None:
+        rec_parts.append(
+            "keep full problem statements in the prompt since they carry the "
+            "substantive retrieval signal"
+        )
+    if files_median is not None:
+        rec_parts.append(
+            f"size model context for focused patches of a few files "
+            f"(median {_rec_count(files_median)} files changed)"
+        )
+    if not rec_parts:
+        rec_parts.append(
+            "write prompts from issue text alone and budget context for small, "
+            "focused patches"
+        )
+    recommendation = "Task assembly: " + ", and ".join(rec_parts) + "."
+    return signal, recommendation
+
+
+def _recommendation_stage4(payload) -> tuple[str, str]:
+    stats = payload if isinstance(payload, dict) else {}
+    per_instance = stats.get("modified_functions_per_instance") or {}
+    pool = stats.get("pool_size") or {}
+    lengths = stats.get("code_lengths") or {}
+    pos = lengths.get("positive") or {}
+    neg = lengths.get("negative") or {}
+    funcs_median = per_instance.get("median")
+    funcs_p90 = per_instance.get("p90")
+    pool_median = pool.get("median")
+    pool_p99 = pool.get("p99")
+    pos_median = pos.get("median")
+    neg_median = neg.get("median")
+    zero_pct = stats.get("zero_pair_repos_pct")
+
+    signal_parts: list[str] = []
+    if funcs_median is not None:
+        text = f"a typical fix modifies {_rec_count(funcs_median)} functions"
+        if funcs_p90 is not None:
+            text += f" (90th percentile {_rec_count(funcs_p90)})"
+        signal_parts.append(text)
+    if pool_median is not None:
+        text = f"negative pools hold {_rec_count(pool_median)} functions at the median"
+        if pool_p99 is not None:
+            text += f" ({_rec_count(pool_p99)} at the 99th percentile)"
+        signal_parts.append(text)
+    if pos_median is not None and neg_median:
+        ratio = float(pos_median) / float(neg_median)
+        if np.isfinite(ratio) and ratio > 0:
+            signal_parts.append(
+                f"target code runs about {ratio:.1f}x the decoy length in characters"
+            )
+    pct = _rec_pct(zero_pct, already_pct=True)
+    if pct is not None:
+        signal_parts.append(f"{pct} of repositories mine no pairs at all")
+    signal = "; ".join(signal_parts) if signal_parts else "pool metrics pending"
+
+    rec_parts: list[str] = []
+    if funcs_median is not None and float(funcs_median) >= 2.0:
+        rec_parts.append(
+            "group training examples by task instance, since one issue commonly "
+            f"modifies several functions (median {_rec_count(funcs_median)})"
+        )
+    if pool_median is not None:
+        rec_parts.append(
+            "sample hard negatives from pools that reach into the thousands so "
+            "the retriever learns against real confusers"
+        )
+    if pos_median is not None and neg_median:
+        rec_parts.append(
+            "keep whole-function targets and decoys since positives carry the "
+            "substantive implementations"
+        )
+    if not rec_parts:
+        rec_parts.append(
+            "group examples by task instance and mine hard negatives from the "
+            "full function pool"
+        )
+    recommendation = "Pair mining: " + ", and ".join(rec_parts) + "."
+    return signal, recommendation
+
+
+def _recommendation_stage5(payload) -> tuple[str, str]:
+    audits = payload if isinstance(payload, dict) else {}
+    pre = (audits.get("step6") or {}).get("score_rank") or {}
+    post = (audits.get("step7") or {}).get("score_rank") or {}
+    pre_pct = pre.get("rank_le10_pct")
+    post_pct = post.get("rank_le10_pct")
+    pre_score = (pre.get("positive_code_score") or {}).get("median")
+    post_score = (post.get("positive_code_score") or {}).get("median")
+    contaminated_values = []
+    for stage in ("step5", "step6", "step7"):
+        contamination = (audits.get(stage) or {}).get("contamination") or {}
+        value = contamination.get("contaminated_pairs")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            contaminated_values.append(float(value))
+    if not contaminated_values and isinstance(audits.get("contaminated_pairs"), (int, float)):
+        contaminated_values.append(float(audits["contaminated_pairs"]))
+    split = audits.get("split_feasibility") or {}
+    dominance = split.get("large_repo_dominance")
+    violations = split.get("overlap_violations")
+
+    signal_parts: list[str] = []
+    if pre_pct is not None and post_pct is not None:
+        signal_parts.append(
+            f"{_rec_pct(pre_pct, already_pct=True)} of expanded pairs reach the "
+            f"top-10 cutoff before filtering versus "
+            f"{_rec_pct(post_pct, already_pct=True)} after"
+        )
+    elif post_pct is not None:
+        signal_parts.append(
+            f"{_rec_pct(post_pct, already_pct=True)} of retained pairs sit within "
+            "the top-10 cutoff"
+        )
+    if pre_score is not None and post_score is not None:
+        signal_parts.append(
+            f"median relevance climbs from {float(pre_score):.1f} to {float(post_score):.1f}"
+        )
+    if contaminated_values:
+        worst = max(contaminated_values)
+        if worst == 0:
+            signal_parts.append(
+                f"0 contaminated pairs across {len(contaminated_values)} audit points"
+            )
+        else:
+            signal_parts.append(f"{_rec_count(worst)} contaminated pairs need resolving")
+    if dominance is not None:
+        pct = _rec_pct(dominance, already_pct=True)
+        if pct is not None:
+            signal_parts.append(f"{pct} of filtered instances sit in large repositories")
+    signal = "; ".join(signal_parts) if signal_parts else "audit metrics pending"
+
+    rec_parts: list[str] = []
+    if contaminated_values and max(contaminated_values) == 0:
+        rec_parts.append(
+            "keep the top-10 relevance cutoff and re-run the contamination audit "
+            "before every training release"
+        )
+    elif contaminated_values:
+        rec_parts.append(
+            "resolve the flagged contaminated pairs before training and re-run "
+            "the audit to confirm zero leakage"
+        )
+    else:
+        rec_parts.append(
+            "lock the relevance cutoff and gate every release on a clean "
+            "contamination audit"
+        )
+    if isinstance(split, dict) and split:
+        if violations is not None and float(violations) == 0.0:
+            rec_parts.append(
+                "build train, validation, and test splits grouped by repository "
+                "with stratification by repository size tier"
+            )
+        else:
+            rec_parts.append(
+                "resolve split overlap so train and evaluation sets share no repository"
+            )
+    recommendation = "Quality gates: " + ", and ".join(rec_parts) + "."
+    return signal, recommendation
+
+
+_STAGE_RECOMMENDATION_BUILDERS = {
+    "stage1": _recommendation_stage1,
+    "stage2": _recommendation_stage2,
+    "stage3": _recommendation_stage3,
+    "stage4": _recommendation_stage4,
+    "stage5": _recommendation_stage5,
+}
+
+
+def build_recommendations(stage_results: dict) -> list[str]:
+    """One actionable engineering recommendation per audited stage, in order.
+
+    Accepts minimal metric dicts or the full notebook stage payloads; stages
+    with empty or unknown payloads are skipped silently.
+    """
+    results = stage_results if isinstance(stage_results, dict) else {}
+    recommendations: list[str] = []
+    for stage_key, _label in _STAGE_RECOMMENDATION_ORDER:
+        payload = _recommendation_payload(results.get(stage_key))
+        if isinstance(payload, pd.DataFrame):
+            usable = not payload.empty
+        else:
+            usable = bool(payload)
+        if not usable:
+            continue
+        recommendations.append(_STAGE_RECOMMENDATION_BUILDERS[stage_key](payload)[1])
+    return recommendations
+
+
+def format_recommendations_table(stage_results: dict) -> pd.DataFrame:
+    """Observed signal + engineering recommendation per stage as a table."""
+    results = stage_results if isinstance(stage_results, dict) else {}
+    rows: list[dict] = []
+    for stage_key, stage_label in _STAGE_RECOMMENDATION_ORDER:
+        payload = _recommendation_payload(results.get(stage_key))
+        if isinstance(payload, pd.DataFrame):
+            usable = not payload.empty
+        else:
+            usable = bool(payload)
+        if not usable:
+            continue
+        signal, recommendation = _STAGE_RECOMMENDATION_BUILDERS[stage_key](payload)
+        rows.append(
+            {
+                "Pipeline Stage": stage_label,
+                "Observed Signal": signal[0].upper() + signal[1:],
+                "Engineering Recommendation": recommendation,
+            }
+        )
+    return pd.DataFrame(
+        rows,
+        columns=["Pipeline Stage", "Observed Signal", "Engineering Recommendation"],
+    )

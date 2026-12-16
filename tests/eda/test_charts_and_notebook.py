@@ -1,4 +1,4 @@
-"""Chart theme/title/number formatting, Stage 1 chart smoke tests, and
+"""Chart theme/title/number formatting, stage chart smoke tests, and
 notebook readability (no dev jargon, short def-free cells) plus
 top-to-bottom execution over a synthetic fixture."""
 
@@ -120,7 +120,7 @@ class TestStage1ChartsSmoke(unittest.TestCase):
                 for title in titles:
                     self.assertNotRegex(
                         title,
-                        r"^\s*(?:1a|1b|1c|2a|2b|3a|3b)\s*—",
+                        r"^\s*(?:1a|1b|1c|2a|2b|3a|3b|4a|4b|5a|5b)\s*—",
                         msg=f"chart title still has a numbered prefix: {title!r}",
                     )
                 self.assertIn("Corpus Funnel: Pairs & Distinct Instances", titles)
@@ -208,7 +208,16 @@ class TestNotebookReadabilityAndExecution(unittest.TestCase):
 
     def test_section_headings_present_and_no_dev_jargon(self):
         text = EDA_PY.read_text(encoding="utf-8")
-        for heading in ("## 1. ", "## 2. ", "## 3. ", "## 4. ", "## 5. ", "## 6. ", "## 7. "):
+        for heading in (
+            "## 1. ",
+            "## 2. ",
+            "## 3. ",
+            "## 4. ",
+            "## 5. ",
+            "## 6. ",
+            "## 7. ",
+            "## 8. ",
+        ):
             self.assertIn(heading, text)
         for banned in (
             "Cell Group",
@@ -219,10 +228,12 @@ class TestNotebookReadabilityAndExecution(unittest.TestCase):
             "Section 5",
             "Section 6",
             "Section 7",
+            "Section 8",
             "pytest",
             "Task 2",
             "Task 4",
             "Task 5",
+            "Task 6",
             "compatibility helpers",
         ):
             self.assertNotIn(banned, text, msg=f"dev jargon leaked into notebook: {banned!r}")
@@ -300,6 +311,13 @@ class TestNotebookReadabilityAndExecution(unittest.TestCase):
             "overlap_violations",
             "large_repo_dominance",
             "split_feasibility",
+            "pairs_scanned",
+            "repos_scanned",
+            "score_gap_vs_hardest",
+            "pairs_with_band",
+            "band_negatives_per_pair",
+            "positive_code_chars",
+            "negative_code_chars",
         )
         notebook_text = EDA_PY.read_text(encoding="utf-8")
         for term in banned:
@@ -310,7 +328,7 @@ class TestNotebookReadabilityAndExecution(unittest.TestCase):
             for term in banned:
                 self.assertNotIn(term, outputs_text, msg=f"leaked into eda.outputs.md: {term!r}")
 
-    def test_executes_top_to_bottom_and_writes_stage1_charts(self):
+    def test_executes_top_to_bottom_and_writes_stage_charts(self):
         import os
         import subprocess
 
@@ -337,6 +355,9 @@ class TestNotebookReadabilityAndExecution(unittest.TestCase):
                     "stage1_1a_funnel.png",
                     "stage1_1b_repo_tiers.png",
                     "stage1_1c_repo_skew.png",
+                    "stage4_4a_pool_and_function_breadth.png",
+                    "stage5_5a_cutoff_and_leakage_audit.png",
+                    "stage5_5b_split_tier_skew.png",
                 ],
             )
             for name in written:

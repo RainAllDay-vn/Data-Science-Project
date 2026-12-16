@@ -23,6 +23,8 @@
 # 7. **Score Cutoffs, Leakage Audits & Split Feasibility** — retrieval quality
 #    after mining, contamination and duplicate checks, and whether a
 #    repository-separated train/eval split is feasible.
+# 8. **Engineering Recommendations & Summary** — one actionable recommendation
+#    per pipeline stage, distilled from the audits above.
 
 # %% [code id=c3d4e5f6]
 import sys
@@ -334,10 +336,26 @@ for chart_path in stage3_chart_paths:
 from eda_helpers import (
     format_stage4_pool_table,
     load_or_compute_stage4_pool_stats,
+    make_stage4_charts,
 )
 
 pool_stats = load_or_compute_stage4_pool_stats(data_dir, cache_dir=cache_dir)
 format_stage4_pool_table(pool_stats).set_index("Measure")
+
+# %% [markdown id=6c4d5e6f]
+# ### Visual Summary
+#
+# The charts below pair two structural facts: negative pools reach deep into
+# each repository's function inventory while fixes themselves stay surgical,
+# and target functions run roughly twice the character length of the negative
+# decoys a retrieval model must rank them against.
+
+# %% [code id=6f7a8b9c]
+stage4_chart_paths = make_stage4_charts(pool_stats, chart_dir)
+
+for chart_path in stage4_chart_paths:
+    if display is not None:
+        display(Image(filename=str(chart_path)))
 
 # %% [markdown id=6b7c8d9f]
 # ### Key Takeaways
@@ -374,6 +392,7 @@ from eda_helpers import (
     format_split_table,
     format_stage5_cutoff_table,
     load_or_compute_stage5_audits,
+    make_stage5_charts,
 )
 
 audits = load_or_compute_stage5_audits(data_dir, cache_dir=cache_dir)
@@ -386,6 +405,21 @@ format_leakage_audit_table(audits).set_index("Leakage Check")
 
 # %% [code id=7c0d1e2a]
 format_split_table(audits).set_index("Split Check")
+
+# %% [markdown id=7e8f9a0b]
+# ### Visual Summary
+#
+# The charts below show the top-10 cutoff sharpening retrieval — pass rates,
+# median relevance, and the margin over the hardest negative all swing from
+# negative to positive — alongside duplicate and contamination checks, and the
+# repository-size balance that any train/eval split must stratify against.
+
+# %% [code id=7f0a1b2c]
+stage5_chart_paths = make_stage5_charts(audits, chart_dir)
+
+for chart_path in stage5_chart_paths:
+    if display is not None:
+        display(Image(filename=str(chart_path)))
 
 # %% [markdown id=7d1e2f3b]
 # ### Key Takeaways
@@ -412,3 +446,45 @@ format_split_table(audits).set_index("Split Check")
 #   yet large and heavy repositories hold **92.6%** of filtered instances —
 #   sampling must stratify by tier so evaluation does not collapse into a
 #   handful of mega-repositories.
+
+# %% [markdown id=8a9b0c1d]
+# ## 8. Engineering Recommendations & Summary
+#
+# The table below condenses the preceding audits into one actionable
+# recommendation per pipeline stage, pairing the observed signal with the
+# engineering decision it supports for corpus growth, training, and
+# evaluation design.
+
+# %% [code id=8b0c1d2e]
+from eda_helpers import format_recommendations_table
+
+task_summary = summarize_task_metric_frame(
+    dedup_metrics if not dedup_metrics.empty else raw_metrics
+)
+format_recommendations_table(
+    {
+        "stage1": summary,
+        "stage2": stage2,
+        "stage3": task_summary,
+        "stage4": pool_stats,
+        "stage5": audits,
+    }
+).set_index("Pipeline Stage")
+
+# %% [markdown id=8c1d2e3f]
+# ### Executive Summary
+#
+# - **Sourcing resolves, mining selects:** 86.5% of ranked packages resolve
+#   to a GitHub repository, but only 4,548 of 7,661 repositories yield mined
+#   pairs — budget downstream compute for the filtered corpus, not the raw
+#   crawl.
+# - **Quality filtering is the true dataset boundary:** 214,489 filtered
+#   examples (24.1% of expanded pairs) across 93,755 task instances define
+#   the training scale, while instance coverage stays broad (71.1%
+#   retention).
+# - **Honest negatives, zero leakage:** every example trains against pools
+#   of 1,087 repository functions at the median (4,216 mean), and no
+#   positive ever appears in its own negative pool at any audit point.
+# - **Split by repository, stratify by tier:** with 92.6% of filtered
+#   instances concentrated in large and heavy repositories, tier-stratified
+#   repository-grouped splits are mandatory for honest evaluation.

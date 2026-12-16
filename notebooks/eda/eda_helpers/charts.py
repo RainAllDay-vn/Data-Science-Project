@@ -1,4 +1,4 @@
-"""Matplotlib theme and Stage 1 charts for the EDA notebooks.
+"""Matplotlib theme and per-stage charts for the EDA notebooks.
 
 Every matplotlib import (and ``matplotlib.use("Agg")``) lives inside the
 chart helpers so importing this module stays side-effect free. All charted
@@ -625,4 +625,747 @@ def make_stage3_charts(task_metrics_df: pd.DataFrame, out_dir: Path) -> list[Pat
             fig.savefig(path_3b, bbox_inches="tight")
             plt.close(fig)
             paths.append(path_3b)
+    return paths
+
+
+_STAGE_QUANTILE_KEYS: tuple[tuple[str, str], ...] = (
+    ("p10", "p10"),
+    ("median", "Median"),
+    ("mean", "Mean"),
+    ("p90", "p90"),
+    ("p99", "p99"),
+)
+
+
+def _quantile_bars(stats) -> list[tuple[str, float]]:
+    """(label, value) pairs for a distribution summary; missing values dropped."""
+    if not isinstance(stats, dict):
+        return []
+    bars: list[tuple[str, float]] = []
+    for key, label in _STAGE_QUANTILE_KEYS:
+        value = stats.get(key)
+        if isinstance(value, (int, float)) and math.isfinite(float(value)):
+            bars.append((label, float(value)))
+    return bars
+
+
+def _quantile_barh(ax, data: list[tuple[str, float]], color: str, xlabel: str) -> None:
+    """Horizontal quantile bars; log scale when values span orders of magnitude."""
+    from matplotlib.ticker import FuncFormatter
+
+    labels = [label for label, _ in data][::-1]
+    values = [value for _, value in data][::-1]
+    positive = [value for value in values if value > 0]
+    use_log = (
+        len(positive) == len(values)
+        and bool(positive)
+        and max(values) / max(min(values), 1e-12) >= 100
+    )
+    bars = ax.barh(labels, values, color=color)
+    if use_log:
+        ax.set_xscale("log")
+        ax.set_xlim(min(values) * 0.6, max(values) * 2.2)
+        for rect, value in zip(bars, values):
+            ax.text(
+                value * 1.08,
+                rect.get_y() + rect.get_height() / 2,
+                format_compact_number(value),
+                va="center",
+                ha="left",
+                fontsize=8.5,
+            )
+    else:
+        ax.set_xlim(0, max(values) * 1.3 if max(values) > 0 else 1)
+        for rect, value in zip(bars, values):
+            ax.text(
+                value + max(values) * 0.02,
+                rect.get_y() + rect.get_height() / 2,
+                format_compact_number(value),
+                va="center",
+                ha="left",
+                fontsize=8.5,
+            )
+    ax.set_xlabel(xlabel, fontsize=9)
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: format_compact_number(v)))
+
+
+def _stage4_repo_split(results: dict) -> dict | None:
+    """Active-vs-zero repository split from funnel drop-offs, when available."""
+    if not isinstance(results, dict):
+        return None
+    pct = results.get("zero_pair_repos_pct")
+    if pct is None:
+        pct = results.get("zero_task_repos_pct")
+    if not isinstance(pct, (int, float)) or not math.isfinite(float(pct)):
+        return None
+    split: dict = {"pct_zero": float(pct)}
+    repos = results.get("repos_scanned")
+    if isinstance(repos, (int, float)) and math.isfinite(float(repos)) and float(repos) > 0:
+        total = int(float(repos))
+        zero = min(max(int(round(total * float(pct) / 100.0)), 0), total)
+        split.update({"total": total, "zero": zero, "active": total - zero})
+    return split
+
+
+def _repo_split_panel(ax, split: dict) -> None:
+    from matplotlib.ticker import FuncFormatter
+
+    if "total" in split:
+        labels = ["Mined pairs", "Zero pairs"]
+        values = [float(split["active"]), float(split["zero"])]
+        fmt = lambda v: f"{int(round(v)):,}"
+        ylabel = "Repositories"
+    else:
+        labels = ["Mined pairs", "Zero pairs"]
+        values = [100.0 - split["pct_zero"], split["pct_zero"]]
+        fmt = lambda v: f"{v:.1f}%"
+        ylabel = "Share of repositories (%)"
+    bars = ax.bar(labels, values, color=[COLORBLIND_PALETTE[2], COLORBLIND_PALETTE[3]], width=0.55)
+    ax.set_ylim(0, max(values) * 1.25 if max(values) > 0 else 1)
+    for rect, value in zip(bars, values):
+        ax.text(
+            rect.get_x() + rect.get_width() / 2,
+            rect.get_height(),
+            fmt(value),
+            ha="center",
+            va="bottom",
+            fontsize=9,
+        )
+    ax.set_ylabel(ylabel, fontsize=9)
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: format_compact_number(v)))
+
+
+def _stage4_4a_subtitle(pool_data, funcs_data, split) -> str:
+    parts: list[str] = []
+    if pool_data:
+        pool_map = dict(pool_data)
+        if "Median" in pool_map:
+            text = (
+                f"Median pair draws negatives from a pool of "
+                f"{format_compact_number(pool_map['Median'])} functions"
+            )
+            if "p99" in pool_map:
+                text += f" ({format_compact_number(pool_map['p99'])} at the 99th percentile)"
+            parts.append(text)
+    if funcs_data:
+        funcs_map = dict(funcs_data)
+        if "Median" in funcs_map:
+            text = f"a typical fix touches {format_compact_number(funcs_map['Median'])} functions"
+            if "p90" in funcs_map:
+                text += f" ({format_compact_number(funcs_map['p90'])} at the 90th percentile)"
+            parts.append(text)
+    if split:
+        parts.append(f"{split['pct_zero']:.1f}% of repositories mine no pairs")
+    if not parts:
+        return "Local function-pool audit of mined pairs"
+    return "; ".join(parts)
+
+
+def _stage4_code_length_subtitle(results: dict, pos_data, neg_data) -> str:
+    pos_map, neg_map = dict(pos_data), dict(neg_data)
+    parts: list[str] = []
+    if pos_map.get("Median") is not None and neg_map.get("Median"):
+        ratio = float(pos_map["Median"]) / float(neg_map["Median"])
+        parts.append(
+            f"Median target function runs {format_compact_number(pos_map['Median'])} "
+            f"characters versus {format_compact_number(neg_map['Median'])} for decoys"
+        )
+        if math.isfinite(ratio) and ratio > 0:
+            parts.append(f"about {ratio:.1f}x longer")
+    if not parts:
+        return "Character lengths of target functions versus negative decoys"
+    return "; ".join(parts)
+
+
+def make_stage4_charts(results: dict, out_dir: Path) -> list[Path]:
+    """Write Stage 4 negative-pool and code-length PNGs; skip when empty."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.ticker import FuncFormatter
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    apply_eda_theme()
+
+    results = results if isinstance(results, dict) else {}
+    pool_data = _quantile_bars(results.get("pool_size"))
+    funcs_data = _quantile_bars(results.get("modified_functions_per_instance"))
+    split = _stage4_repo_split(results)
+    lengths = results.get("code_lengths")
+    lengths = lengths if isinstance(lengths, dict) else {}
+    pos_data = _quantile_bars(lengths.get("positive"))
+    neg_data = _quantile_bars(lengths.get("negative"))
+
+    pairs = results.get("pairs_scanned")
+    has_pairs = (
+        isinstance(pairs, (int, float))
+        and math.isfinite(float(pairs))
+        and float(pairs) > 0
+    )
+    has_positive_values = any(
+        any(value > 0 for _, value in data)
+        for data in (pool_data, funcs_data, pos_data, neg_data)
+    )
+    if not results or not (has_pairs or has_positive_values or split):
+        return []
+
+    paths: list[Path] = []
+    panels: list[tuple[str, object]] = []
+    if pool_data:
+        panels.append(
+            (
+                "Negative Pool Size per Pair",
+                lambda ax: _quantile_barh(
+                    ax, pool_data, COLORBLIND_PALETTE[0], "Functions in the negative pool"
+                ),
+            )
+        )
+    if funcs_data:
+        panels.append(
+            (
+                "Modified Functions per Instance",
+                lambda ax: _quantile_barh(
+                    ax,
+                    funcs_data,
+                    COLORBLIND_PALETTE[1],
+                    "Functions modified per task instance",
+                ),
+            )
+        )
+    if split:
+        panels.append(
+            ("Repositories by Mining Outcome", lambda ax: _repo_split_panel(ax, split))
+        )
+    if panels:
+        path_4a = out_dir / "stage4_4a_pool_and_function_breadth.png"
+        subtitle_4a = _stage4_4a_subtitle(pool_data, funcs_data, split)
+        if len(panels) == 1:
+            fig, ax = plt.subplots(figsize=(8.8, 4.8))
+            panels[0][1](ax)
+            set_insight_title(ax, "Pools Run Deep While Fixes Stay Surgical", subtitle_4a)
+            fig.savefig(path_4a, bbox_inches="tight")
+            plt.close(fig)
+        else:
+            fig, axes = plt.subplots(1, len(panels), figsize=(4.3 * len(panels), 4.7))
+            for ax, (panel_title, render) in zip(np.atleast_1d(axes), panels):
+                render(ax)
+                ax.set_title(panel_title, fontsize=10.5, pad=6)
+            fig.suptitle(
+                "Pools Run Deep While Fixes Stay Surgical",
+                x=0.04,
+                y=0.98,
+                ha="left",
+                fontsize=13,
+                fontweight="bold",
+            )
+            fig.text(
+                0.04,
+                0.895,
+                subtitle_4a,
+                fontsize=9,
+                color="#555555",
+                ha="left",
+            )
+            fig.tight_layout(rect=[0, 0, 1, 0.96])
+            fig.savefig(path_4a, bbox_inches="tight")
+            plt.close(fig)
+        paths.append(path_4a)
+
+    if pos_data and neg_data:
+        path_4b = out_dir / "stage4_4b_code_length_comparison.png"
+        pos_values = [value for _, value in pos_data]
+        neg_map = dict(neg_data)
+        neg_values = [neg_map.get(label, 0.0) for label, _ in pos_data]
+        ratio = None
+        pos_map = dict(pos_data)
+        if pos_map.get("Median") and neg_map.get("Median"):
+            ratio = float(pos_map["Median"]) / float(neg_map["Median"])
+        fig, ax = plt.subplots(figsize=(9.4, 4.9))
+        x = np.arange(len(pos_data))
+        width = 0.38
+        bars_pos = ax.bar(
+            x - width / 2,
+            pos_values,
+            width,
+            label="Target functions (positives)",
+            color=COLORBLIND_PALETTE[0],
+        )
+        bars_neg = ax.bar(
+            x + width / 2,
+            neg_values,
+            width,
+            label="Negative decoy functions",
+            color=COLORBLIND_PALETTE[1],
+        )
+        for bars in (bars_pos, bars_neg):
+            for rect in bars:
+                height = rect.get_height()
+                ax.text(
+                    rect.get_x() + rect.get_width() / 2,
+                    height,
+                    format_compact_number(height),
+                    ha="center",
+                    va="bottom",
+                    fontsize=8,
+                )
+        ax.set_xticks(x)
+        ax.set_xticklabels([label for label, _ in pos_data], fontsize=9)
+        max_value = max(pos_values + neg_values)
+        ax.set_ylim(0, max_value * 1.22 if max_value > 0 else 1)
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: format_compact_number(v)))
+        ax.set_ylabel("Characters per function")
+        ax.legend(frameon=False, loc="upper left", fontsize=9)
+        if ratio is not None and math.isfinite(ratio) and ratio >= 1.75:
+            title_4b = "Target Functions Run About Twice the Decoy Length"
+        elif ratio is not None and math.isfinite(ratio) and ratio >= 1.2:
+            title_4b = "Target Functions Run Longer Than Negative Decoys"
+        else:
+            title_4b = "Target Functions versus Negative Decoy Lengths"
+        subtitle_4b = _stage4_code_length_subtitle(results, pos_data, neg_data)
+        set_insight_title(ax, title_4b, subtitle_4b)
+        fig.savefig(path_4b, bbox_inches="tight")
+        plt.close(fig)
+        paths.append(path_4b)
+
+    return paths
+
+
+def _stage5_flat_payload(results: dict) -> dict:
+    """Minimal flat metrics (e.g. a contamination count) as a pseudo-stage."""
+    if not isinstance(results, dict):
+        return {}
+    contamination = {
+        key: results[key]
+        for key in ("pairs_audited", "contaminated_pairs", "contamination_pct")
+        if isinstance(results.get(key), (int, float))
+    }
+    score_rank = {
+        key: results[key]
+        for key in ("rank_le10_pct", "rank_gt10_pct")
+        if isinstance(results.get(key), (int, float))
+    }
+    payload: dict = {}
+    if contamination:
+        payload["contamination"] = contamination
+    if score_rank:
+        payload["score_rank"] = score_rank
+    return payload
+
+
+def _stage5_stage_payloads(results: dict) -> list[tuple[str, dict]]:
+    payloads: list[tuple[str, dict]] = []
+    for key, label in (("step5", "Mined"), ("step6", "Expanded"), ("step7", "Filtered")):
+        payload = results.get(key)
+        if isinstance(payload, dict) and payload:
+            payloads.append((label, payload))
+    if not payloads:
+        flat = _stage5_flat_payload(results)
+        if flat:
+            payloads.append(("Audited", flat))
+    return payloads
+
+
+def _stage5_has_content(results: dict) -> bool:
+    if not isinstance(results, dict) or not results:
+        return False
+    for _label, payload in _stage5_stage_payloads(results):
+        contamination = payload.get("contamination") or {}
+        if any(
+            isinstance(contamination.get(key), (int, float)) and contamination[key]
+            for key in ("pairs_audited", "contaminated_pairs")
+        ):
+            return True
+        dups = payload.get("near_duplicates") or {}
+        if any(
+            isinstance(dups.get(key), (int, float)) and dups[key]
+            for key in ("query_exact_dups", "positive_code_exact_dups")
+        ):
+            return True
+        score_rank = payload.get("score_rank") or {}
+        if isinstance(score_rank.get("rank_le10_pct"), (int, float)):
+            return True
+        if isinstance((score_rank.get("positive_code_score") or {}).get("median"), (int, float)):
+            return True
+        band = score_rank.get("hard_negative_band") or {}
+        if isinstance((band.get("score_gap_vs_hardest") or {}).get("median"), (int, float)):
+            return True
+    split = results.get("split_feasibility") or {}
+    tier_balance = split.get("tier_balance") or {}
+    if isinstance(tier_balance, dict):
+        if any(isinstance(value, (int, float)) and value > 0 for value in tier_balance.values()):
+            return True
+    return False
+
+
+def _stage5_leakage_rows(payloads: list[tuple[str, dict]]) -> list[dict]:
+    rows: list[dict] = []
+    for label, payload in payloads:
+        contamination = payload.get("contamination") or {}
+        dups = payload.get("near_duplicates") or {}
+        audited = contamination.get("pairs_audited")
+        contaminated = contamination.get("contaminated_pairs")
+        query_pct = code_pct = None
+        if isinstance(audited, (int, float)) and float(audited) > 0:
+            query_dups = dups.get("query_exact_dups")
+            code_dups = dups.get("positive_code_exact_dups")
+            if isinstance(query_dups, (int, float)):
+                query_pct = 100.0 * float(query_dups) / float(audited)
+            if isinstance(code_dups, (int, float)):
+                code_pct = 100.0 * float(code_dups) / float(audited)
+        has_counts = isinstance(contaminated, (int, float))
+        if query_pct is None and code_pct is None and not has_counts:
+            continue
+        rows.append(
+            {
+                "label": label,
+                "query_pct": query_pct,
+                "code_pct": code_pct,
+                "contaminated": float(contaminated) if has_counts else None,
+            }
+        )
+    return rows
+
+
+def _stage5_paired_values(payloads, getter):
+    """(before, after) metric pair from the Expanded and Filtered stages."""
+    by_label = {label: payload for label, payload in payloads}
+    before = getter((by_label.get("Expanded") or {}).get("score_rank") or {})
+    after = getter((by_label.get("Filtered") or {}).get("score_rank") or {})
+    return before, after
+
+
+def _before_after_bars(ax, values: list[float], labels: list[str], colors: list[str]) -> None:
+    span = max((abs(value) for value in values), default=1.0) or 1.0
+    bars = ax.bar(labels, values, color=colors[: len(values)], width=0.55)
+    top = max(values + [0.0]) + span * 0.25
+    has_neg = min(values + [0.0]) < 0
+    bottom = (min(values) - span * 0.25) if has_neg else 0.0
+    ax.set_ylim(bottom, top)
+    if has_neg:
+        ax.axhline(0, color="#888888", linewidth=0.8)
+    for rect, value in zip(bars, values):
+        offset = span * 0.04
+        ax.text(
+            rect.get_x() + rect.get_width() / 2,
+            value + offset if value >= 0 else value - offset,
+            f"{value:+.1f}" if value < 0 else f"{value:,.1f}",
+            ha="center",
+            va="bottom" if value >= 0 else "top",
+            fontsize=9,
+        )
+
+
+def _pass_rate_panel(ax, pre: dict, post: dict) -> None:
+    values: list[float] = []
+    labels: list[str] = []
+    for name, score_rank in (("Before\nfiltering", pre), ("After\nfiltering", post)):
+        pct = score_rank.get("rank_le10_pct")
+        if isinstance(pct, (int, float)):
+            n = (score_rank.get("positive_code_score") or {}).get("n")
+            label = name
+            if isinstance(n, (int, float)) and float(n) > 0:
+                label += f"\n{int(n):,} pairs"
+            labels.append(label)
+            values.append(float(pct))
+    _before_after_bars(ax, values, labels, [COLORBLIND_PALETTE[1], COLORBLIND_PALETTE[2]])
+    ax.set_ylabel("Targets within cutoff (%)", fontsize=9)
+
+
+def _median_score_panel(ax, pre: dict, post: dict) -> None:
+    values: list[float] = []
+    labels: list[str] = []
+    for name, score_rank in (("Before\nfiltering", pre), ("After\nfiltering", post)):
+        median = (score_rank.get("positive_code_score") or {}).get("median")
+        if isinstance(median, (int, float)):
+            labels.append(name)
+            values.append(float(median))
+    _before_after_bars(ax, values, labels, [COLORBLIND_PALETTE[1], COLORBLIND_PALETTE[2]])
+    ax.set_ylabel("Median relevance score", fontsize=9)
+
+
+def _score_gap_panel(ax, pre: dict, post: dict) -> None:
+    values: list[float] = []
+    labels: list[str] = []
+    for name, score_rank in (("Before\nfiltering", pre), ("After\nfiltering", post)):
+        gap = ((score_rank.get("hard_negative_band") or {}).get("score_gap_vs_hardest") or {}).get(
+            "median"
+        )
+        if isinstance(gap, (int, float)):
+            labels.append(name)
+            values.append(float(gap))
+    _before_after_bars(ax, values, labels, [COLORBLIND_PALETTE[1], COLORBLIND_PALETTE[2]])
+    ax.set_ylabel("Gap vs hardest negative", fontsize=9)
+
+
+def _leakage_panel(ax, rows: list[dict]) -> None:
+    from matplotlib.ticker import FuncFormatter
+
+    positions = np.arange(len(rows))
+    pct_mode = any(
+        row["query_pct"] is not None or row["code_pct"] is not None for row in rows
+    )
+    if pct_mode:
+        width = 0.36
+        query_values = [
+            row["query_pct"] if row["query_pct"] is not None else 0.0 for row in rows
+        ]
+        code_values = [
+            row["code_pct"] if row["code_pct"] is not None else 0.0 for row in rows
+        ]
+        bars_query = ax.bar(
+            positions - width / 2,
+            query_values,
+            width,
+            label="Repeated queries",
+            color=COLORBLIND_PALETTE[0],
+        )
+        bars_code = ax.bar(
+            positions + width / 2,
+            code_values,
+            width,
+            label="Repeated target code",
+            color=COLORBLIND_PALETTE[1],
+        )
+        for bars, values in ((bars_query, query_values), (bars_code, code_values)):
+            for rect, value in zip(bars, values):
+                ax.text(
+                    rect.get_x() + rect.get_width() / 2,
+                    rect.get_height() + 1.2,
+                    f"{value:.1f}%",
+                    ha="center",
+                    va="bottom",
+                    fontsize=8,
+                )
+        ax.set_ylim(0, max(query_values + code_values + [5.0]) * 1.28)
+        ax.set_ylabel("Share of pairs (%)", fontsize=9)
+        ax.legend(frameon=False, fontsize=8, loc="upper right")
+    else:
+        values = [max(float(row["contaminated"] or 0), 0.0) for row in rows]
+        bars = ax.bar(positions, values, color=COLORBLIND_PALETTE[3], width=0.5)
+        for rect, value in zip(bars, values):
+            ax.text(
+                rect.get_x() + rect.get_width() / 2,
+                rect.get_height(),
+                f"{int(value):,}",
+                ha="center",
+                va="bottom",
+                fontsize=9,
+            )
+        ax.set_ylim(0, max(values + [1.0]) * 1.3)
+        ax.set_ylabel("Contaminated pairs", fontsize=9)
+    ax.set_xticks(positions)
+    ax.set_xticklabels(
+        [
+            f"{row['label']}\n"
+            + (
+                "0 leaked"
+                if not row["contaminated"]
+                else f"{int(row['contaminated']):,} leaked"
+            )
+            for row in rows
+        ],
+        fontsize=9,
+    )
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: format_compact_number(v)))
+
+
+def _stage5_5a_subtitle(pre: dict, post: dict, leakage_rows: list[dict]) -> str:
+    parts: list[str] = []
+    pre_pct, post_pct = pre.get("rank_le10_pct"), post.get("rank_le10_pct")
+    if isinstance(pre_pct, (int, float)) and isinstance(post_pct, (int, float)):
+        parts.append(
+            f"Targets within the top-10 cutoff rise from {float(pre_pct):.1f}% "
+            f"to {float(post_pct):.1f}%"
+        )
+    elif isinstance(post_pct, (int, float)):
+        parts.append(f"{float(post_pct):.1f}% of retained pairs sit within the top-10 cutoff")
+    pre_score = (pre.get("positive_code_score") or {}).get("median")
+    post_score = (post.get("positive_code_score") or {}).get("median")
+    if isinstance(pre_score, (int, float)) and isinstance(post_score, (int, float)):
+        parts.append(
+            f"median relevance climbs from {float(pre_score):.1f} to {float(post_score):.1f}"
+        )
+    if leakage_rows:
+        contaminated = [int(row["contaminated"] or 0) for row in leakage_rows]
+        if max(contaminated) == 0:
+            parts.append(
+                f"no positive leaks into its own negatives across {len(contaminated)} audit points"
+            )
+        else:
+            parts.append(
+                f"{max(contaminated):,} contaminated pairs flagged across "
+                f"{len(contaminated)} audit points"
+            )
+    if not parts:
+        return "Leakage and duplicate audit across pipeline stages"
+    return "; ".join(parts)
+
+
+def _stage5_single_texts(cutoff_titles: list[str], leakage_rows: list[dict]) -> tuple[str, str]:
+    if leakage_rows and not cutoff_titles:
+        contaminated = [int(row["contaminated"] or 0) for row in leakage_rows]
+        if max(contaminated) == 0:
+            title = "No Positive Leaks Into Its Own Negatives"
+            lead = f"0 contaminated pairs across {len(contaminated)} audit points"
+        else:
+            title = "Contamination Check Flags Pairs to Resolve"
+            lead = f"{max(contaminated):,} contaminated pairs across {len(contaminated)} audit points"
+        last = leakage_rows[-1]
+        if last["query_pct"] is not None and last["code_pct"] is not None:
+            lead += (
+                f"; {last['query_pct']:.1f}% of pairs repeat a query versus "
+                f"{last['code_pct']:.1f}% repeating target code"
+            )
+        return title, lead
+    if "pass rate" in cutoff_titles[0].lower():
+        return (
+            "The Cutoff Is the Real Filter",
+            "Share of pairs whose positive target ranks inside the top 10",
+        )
+    if "relevance" in cutoff_titles[0].lower():
+        return (
+            "Filtering Lifts Median Relevance",
+            "Median relevance score before and after quality filtering",
+        )
+    return (
+        "Retained Pairs Outscore Their Hardest Negative",
+        "Median positive-minus-hardest-negative score gap by stage",
+    )
+
+
+def make_stage5_charts(results: dict, out_dir: Path) -> list[Path]:
+    """Write Stage 5 cutoff/leakage and split-tier PNGs; skip when empty."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.ticker import FuncFormatter
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    apply_eda_theme()
+
+    results = results if isinstance(results, dict) else {}
+    if not _stage5_has_content(results):
+        return []
+
+    payloads = _stage5_stage_payloads(results)
+    by_label = {label: payload for label, payload in payloads}
+    pre = (by_label.get("Expanded") or {}).get("score_rank") or {}
+    post = (by_label.get("Filtered") or {}).get("score_rank") or {}
+    leakage_rows = _stage5_leakage_rows(payloads)
+
+    cutoff_panels: list[tuple[str, object]] = []
+    if isinstance(pre.get("rank_le10_pct"), (int, float)) or isinstance(
+        post.get("rank_le10_pct"), (int, float)
+    ):
+        cutoff_panels.append(("Pass rate", lambda ax: _pass_rate_panel(ax, pre, post)))
+    if isinstance((pre.get("positive_code_score") or {}).get("median"), (int, float)) or isinstance(
+        (post.get("positive_code_score") or {}).get("median"), (int, float)
+    ):
+        cutoff_panels.append(
+            ("Median relevance", lambda ax: _median_score_panel(ax, pre, post))
+        )
+    pre_gap = ((pre.get("hard_negative_band") or {}).get("score_gap_vs_hardest") or {}).get(
+        "median"
+    )
+    post_gap = ((post.get("hard_negative_band") or {}).get("score_gap_vs_hardest") or {}).get(
+        "median"
+    )
+    if isinstance(pre_gap, (int, float)) or isinstance(post_gap, (int, float)):
+        cutoff_panels.append(("Gap vs hardest negative", lambda ax: _score_gap_panel(ax, pre, post)))
+
+    paths: list[Path] = []
+    if cutoff_panels or leakage_rows:
+        path_5a = out_dir / "stage5_5a_cutoff_and_leakage_audit.png"
+        renderers = list(cutoff_panels)
+        if leakage_rows:
+            renderers.append(("Duplicates & leakage", lambda ax: _leakage_panel(ax, leakage_rows)))
+        if len(renderers) == 1:
+            fig, ax = plt.subplots(figsize=(9.0, 4.9))
+            renderers[0][1](ax)
+            title_5a, source_5a = _stage5_single_texts(
+                [title for title, _ in cutoff_panels], leakage_rows
+            )
+            set_insight_title(ax, title_5a, source_5a)
+            fig.savefig(path_5a, bbox_inches="tight")
+            plt.close(fig)
+        else:
+            fig, axes = plt.subplots(1, len(renderers), figsize=(3.7 * len(renderers), 4.9))
+            for ax, (panel_title, render) in zip(np.atleast_1d(axes), renderers):
+                render(ax)
+                ax.set_title(panel_title, fontsize=10.5, pad=6)
+            fig.suptitle(
+                "Quality Filtering Sharpens Retrieval Without Leaking Positives",
+                x=0.04,
+                y=0.98,
+                ha="left",
+                fontsize=13,
+                fontweight="bold",
+            )
+            fig.text(
+                0.04,
+                0.895,
+                _stage5_5a_subtitle(pre, post, leakage_rows),
+                fontsize=9,
+                color="#555555",
+                ha="left",
+            )
+            fig.tight_layout(rect=[0, 0, 1, 0.96])
+            fig.savefig(path_5a, bbox_inches="tight")
+            plt.close(fig)
+        paths.append(path_5a)
+
+    split = results.get("split_feasibility")
+    split = split if isinstance(split, dict) else {}
+    tier_balance = split.get("tier_balance")
+    tier_balance = tier_balance if isinstance(tier_balance, dict) else {}
+    tier_order = ("zero", "small", "medium", "large", "heavy")
+    tier_values = [float(tier_balance.get(tier) or 0) for tier in tier_order]
+    if any(value > 0 for value in tier_values):
+        path_5b = out_dir / "stage5_5b_split_tier_skew.png"
+        display_labels = [
+            "Zero\n(0)",
+            "Small\n(1-5)",
+            "Medium\n(6-30)",
+            "Large\n(31-100)",
+            "Heavy\n(>100)",
+        ]
+        fig, ax = plt.subplots(figsize=(8.8, 4.9))
+        bars = ax.bar(display_labels, tier_values, color=COLORBLIND_PALETTE[0])
+        for rect, value in zip(bars, tier_values):
+            ax.text(
+                rect.get_x() + rect.get_width() / 2,
+                rect.get_height(),
+                f"{int(value):,}",
+                ha="center",
+                va="bottom",
+                fontsize=9,
+            )
+        ax.set_ylim(bottom=0)
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{int(v):,}"))
+        ax.set_ylabel("Repositories")
+        source_parts: list[str] = []
+        dominance = split.get("large_repo_dominance")
+        if isinstance(dominance, (int, float)) and math.isfinite(float(dominance)):
+            source_parts.append(
+                f"Large + heavy repositories hold {float(dominance):.1f}% of filtered instances"
+            )
+        violations = split.get("overlap_violations")
+        if isinstance(violations, (int, float)) and int(violations) > 0:
+            source_parts.append(f"{int(violations):,} split overlap violations")
+        else:
+            source_parts.append("no split overlap violations")
+        source_parts.append(chart_source_line(int(sum(tier_values))))
+        set_insight_title(
+            ax,
+            "Splitting Must Stratify by Repository Size",
+            " | ".join(source_parts),
+        )
+        fig.savefig(path_5b, bbox_inches="tight")
+        plt.close(fig)
+        paths.append(path_5b)
+
     return paths
