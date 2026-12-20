@@ -1,0 +1,16 @@
+\chapter{Experiments and Evaluation}
+
+\section{Evaluation Protocol}
+\guide{Document repository splits, candidate pools, sample counts and model settings. Check for shared repositories and duplicate issues across splits.}
+
+\section{Ranking Metrics}
+\guide{Define MRR, Recall@5, Recall@10 and the fraction of issues for which all labeled functions appear in the top ten. Specify how scores are averaged.}
+
+\section{Comparison of Ranking Methods}
+\guide{Compare completed runs on the same held-out issues. Include the number of queries and identify the best method for each metric.}
+
+\section{Filtering and Label Ablations}
+\guide{Vary one preparation decision at a time. Compare unfiltered, filtered and audited training examples with a fixed test set.}
+
+\section{Error Analysis}
+\guide{Break down failures by issue detail, patch breadth and repository size. Inspect missed functions and possible labeling errors.}

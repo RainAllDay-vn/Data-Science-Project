@@ -1,0 +1,17 @@
+fastapi>=0.115
+uvicorn>=0.30
+requests>=2.32
+python-dotenv>=1.0
+pytest>=8.0
+httpx2>=2.0
+
+# Used through the pipeline code in src/process (same versions as the project's requirements.txt)
+tqdm==4.70.1
+numpy==2.5.4
+fire==0.7.1
+pyarrow==26.0.0
+einops==0.8.2
+transformers==5.22.0
+sentence-transformers==6.2.0
+# For an NVIDIA GPU, install torch first from the CUDA index (see README), otherwise this gets the CPU build
+torch==2.15.0
