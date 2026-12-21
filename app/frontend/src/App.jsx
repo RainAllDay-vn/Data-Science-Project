@@ -294,7 +294,7 @@ export default function App() {
               modelInfo={result.model_info}
             />
             <PipelineBreakdown response={result} />
-            <ScoreDistribution functions={result.functions} serverDist={result.score_distribution} topK={result.stats?.function_count ? topK : null} />
+            <ScoreDistribution functions={result.functions} serverDist={result.score_distribution} />
             <GroundTruthCard groundTruth={result.ground_truth} />
             <FunctionList
               functions={result.functions}

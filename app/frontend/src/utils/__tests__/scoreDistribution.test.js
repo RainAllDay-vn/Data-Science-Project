@@ -15,6 +15,7 @@ import {
   topOneVsTwoGap,
   formatPercentile,
   SCORE_BAR_LEGEND,
+  lastBucketLabel,
   resolveScoreDistribution,
 } from "../scoreDistribution.js";
 
@@ -107,6 +108,43 @@ test("formatPercentile formats numbers with 3 decimals and 'N/A' for null/undefi
 test("SCORE_BAR_LEGEND is a short, present-tense string explaining the bars", () => {
   assert.equal(typeof SCORE_BAR_LEGEND, "string");
   assert.ok(SCORE_BAR_LEGEND.length > 0);
+  // The histogram is a bar chart: explain bar HEIGHT (not "length"), and
+  // already mention the highlighted Top-K buckets so we don't repeat it in
+  // a second paragraph below the card.
+  assert.match(SCORE_BAR_LEGEND, /bar height/i);
+  assert.doesNotMatch(SCORE_BAR_LEGEND, /bar length/i);
+  assert.match(SCORE_BAR_LEGEND, /top-?k/i);
+});
+
+test("lastBucketLabel returns the last bucket's end as a 2-decimal string", () => {
+  // Empty / missing input → null (caller can fall back or skip)
+  assert.equal(lastBucketLabel([]), null);
+  assert.equal(lastBucketLabel(null), null);
+  assert.equal(lastBucketLabel(undefined), null);
+  // Single bucket
+  assert.equal(lastBucketLabel([{ start: 0.4, end: 0.49 }]), "0.49");
+  // Multi-bucket: only the LAST bucket's end matters (regression for the
+  // old hardcoded "1.00" tick that broke when max < 1).
+  assert.equal(
+    lastBucketLabel([
+      { start: 0, end: 0.1 },
+      { start: 0.4, end: 0.491 },
+    ]),
+    "0.49"
+  );
+  // Buckets that span 0..1 still display "1.00".
+  assert.equal(
+    lastBucketLabel([
+      { start: 0, end: 0.5 },
+      { start: 0.5, end: 1 },
+    ]),
+    "1.00"
+  );
+});
+
+test("lastBucketLabel returns null for malformed bucket entries", () => {
+  assert.equal(lastBucketLabel([{ start: 0, end: "bad" }]), null);
+  assert.equal(lastBucketLabel([{ start: 0, end: NaN }]), null);
 });
 
 // ---------- resolveScoreDistribution (server vs client) ----------

@@ -350,9 +350,11 @@ async def list_functions(req: FunctionsRequest) -> FunctionsResponse:
                     f"{gt_status} (matches: {gt_result.get('positive_count', 0)})",
                     percent=96,
                 )
+                pos_count = gt_result.get("positive_count", 0)
+                match_word = "match" if pos_count == 1 else "matches"
                 record_step(
                     "ground_truth", "Evaluate ground truth", step_status,
-                    f"{gt_status} ({gt_result.get('positive_count', 0)} matches)",
+                    f"{gt_status} ({pos_count} {match_word})",
                     t_gt(),
                     {
                         "hits_at_1": gt_result.get("hits_at_1"),

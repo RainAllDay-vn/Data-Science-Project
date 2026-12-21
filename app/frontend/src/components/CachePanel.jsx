@@ -1,11 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { clearCache, getCacheInfo } from "../utils/api.js";
-
-const TARGETS = [
-  { value: "embeddings", label: "Embeddings only" },
-  { value: "functions", label: "Functions only" },
-  { value: "all", label: "All cache" },
-];
+import { pluralize } from "../utils/pluralize.js";
 
 function formatBytes(n) {
   if (!Number.isFinite(n)) return "—";
@@ -16,15 +11,19 @@ function formatBytes(n) {
 }
 
 /**
- * Compact "Cache" popover in the top bar. Two-step confirm: pick a target,
- * then click "Yes, clear" to actually DELETE.
+ * Compact "Cache" popover in the top bar.
+ *
+ * PoC scope: only "Clear all cache" is exposed in the UI (the API still
+ * accepts the granular "embeddings" / "functions" targets — see `api.js`).
+ * The two-step confirm remains: click the button to arm, click again to
+ * actually DELETE.
  */
 export default function CachePanel() {
   const [open, setOpen] = useState(false);
   const [info, setInfo] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
-  const [pending, setPending] = useState(null); // target chosen at step 1
+  const [pending, setPending] = useState(false); // "Clear all" armed
   const [busy, setBusy] = useState(false);
   const popoverRef = useRef(null);
 
@@ -50,12 +49,12 @@ export default function CachePanel() {
     }
   }
 
-  async function onConfirm(target) {
+  async function onConfirm() {
     setBusy(true);
     setError(null);
     try {
-      await clearCache(target, { confirm: true });
-      setPending(null);
+      await clearCache("all", { confirm: true });
+      setPending(false);
       await refresh();
     } catch (e) {
       setError(e.message || String(e));
@@ -82,8 +81,18 @@ export default function CachePanel() {
       </button>
       {open && (
         <div className="cache-drawer" role="dialog" aria-label="Cache panel">
-          <h3>Cache</h3>
-          {loading && <p className="cache-status">Loading…</p>}
+          <div className="cache-drawer-head">
+            <h3>Cache</h3>
+            <button
+              type="button"
+              className="cache-btn cache-btn-small"
+              onClick={refresh}
+              disabled={loading}
+              aria-label="Refresh cache info"
+            >
+              {loading ? "Loading…" : "Refresh"}
+            </button>
+          </div>
           {error && (
             <p className="cache-status" style={{ color: "var(--closed)" }}>
               {error}
@@ -93,7 +102,7 @@ export default function CachePanel() {
             <>
               <div className="cache-summary">
                 <span>
-                  <strong>{info.entry_count}</strong> entries
+                  <strong>{info.entry_count}</strong> {pluralize(info.entry_count, "entry")}
                 </span>
                 <span>
                   <strong>{formatBytes(info.total_bytes)}</strong> on disk
@@ -116,53 +125,40 @@ export default function CachePanel() {
 
           {!pending && (
             <div className="cache-actions" role="group" aria-label="Clear cache">
-              {TARGETS.map((t) => (
-                <button
-                  type="button"
-                  key={t.value}
-                  className="cache-btn"
-                  disabled={busy}
-                  onClick={() => setPending(t.value)}
-                >
-                  Clear {t.label.toLowerCase()}
-                </button>
-              ))}
+              <button
+                type="button"
+                className="cache-btn cache-btn-danger"
+                disabled={busy || loading || !info}
+                onClick={() => setPending(true)}
+              >
+                Clear all cache
+              </button>
             </div>
           )}
 
           {pending && (
             <div className="cache-actions" role="alertdialog" aria-label="Confirm cache clear">
-              <span className="muted small" style={{ width: "100%", marginBottom: 4 }}>
-                Really clear <strong>{pending}</strong> cache? This cannot be undone.
+              <span className="muted small cache-confirm-text">
+                Really clear all cached data? This cannot be undone.
               </span>
               <button
                 type="button"
                 className="cache-btn cache-btn-danger"
                 disabled={busy}
-                onClick={() => onConfirm(pending)}
+                onClick={onConfirm}
               >
-                {busy ? "Clearing…" : `Yes, clear ${pending}`}
+                {busy ? "Clearing…" : "Yes, clear all"}
               </button>
               <button
                 type="button"
                 className="cache-btn"
                 disabled={busy}
-                onClick={() => setPending(null)}
+                onClick={() => setPending(false)}
               >
                 Cancel
               </button>
             </div>
           )}
-
-          <button
-            type="button"
-            className="cache-btn"
-            style={{ marginTop: 8 }}
-            onClick={refresh}
-            disabled={loading}
-          >
-            Refresh
-          </button>
         </div>
       )}
     </div>

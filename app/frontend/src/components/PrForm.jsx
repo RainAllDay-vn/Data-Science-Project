@@ -8,10 +8,29 @@ import {
 
 const PR_URL_PATTERN = /^https?:\/\/(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/i;
 
-const EXAMPLE = {
-  label: "makinacorpus/easydict#47",
-  url: "https://github.com/makinacorpus/easydict/pull/47",
-};
+const EXAMPLES = [
+  {
+    size: "Small",
+    label: "makinacorpus/easydict#47",
+    url: "https://github.com/makinacorpus/easydict/pull/47",
+    title: "Fix handling of optional default value for .pop()",
+    hint: "Small repo scale — fast to warm up",
+  },
+  {
+    size: "Medium",
+    label: "pallets/click#2930",
+    url: "https://github.com/pallets/click/pull/2930",
+    title: "Fix flag value set when is_flag=True and type is provided",
+    hint: "Medium repo scale",
+  },
+  {
+    size: "Large",
+    label: "psf/requests#7433",
+    url: "https://github.com/psf/requests/pull/7433",
+    title: "Fix prepare_body stream detection for __getattr__-based file wrappers",
+    hint: "Large repo scale — first run is a cold start and takes longer",
+  },
+];
 
 const TOP_K_OPTIONS = [10, 25, 50];
 
@@ -43,13 +62,13 @@ export default function PrForm({
     }
   }
 
-  function tryExample() {
-    setUrl(EXAMPLE.url);
+  function tryExample(example) {
+    setUrl(example.url);
     setTouched(false);
     if (loading) return;
-    const list = pushRecentSearch({ url: EXAMPLE.url, title: EXAMPLE.label });
+    const list = pushRecentSearch({ url: example.url, title: example.label });
     setRecent(list);
-    onSubmit(EXAMPLE.url, { topK, includeModelText });
+    onSubmit(example.url, { topK, includeModelText });
   }
 
   function pickRecent(entry) {
@@ -97,12 +116,24 @@ export default function PrForm({
             ? "This should be a pull request link, like https://github.com/psf/requests/pull/6767"
             : "Public repositories only. Python functions are ranked."}
         </p>
-        <p className="hint">
-          Try{" "}
-          <button type="button" className="example-chip" onClick={tryExample} disabled={loading}>
-            {EXAMPLE.label}
-          </button>
-        </p>
+        <div className="example-chips" role="group" aria-label="Example pull requests">
+          <span className="hint">Try:</span>
+          {EXAMPLES.map((example) => (
+            <button
+              key={example.url}
+              type="button"
+              className="example-chip"
+              onClick={() => tryExample(example)}
+              disabled={loading}
+              title={`${example.title} — ${example.hint}`}
+            >
+              <span className={`example-size example-size-${example.size.toLowerCase()}`}>
+                {example.size}
+              </span>
+              {example.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="form-extras" role="group" aria-label="Search options">

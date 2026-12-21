@@ -91,20 +91,20 @@ export default function PipelineBreakdown({ response }) {
 
 function PipelineRow({ row }) {
   return (
-    <>
-      <div className="pipeline-name">
+    <div className="pipeline-row" role="row">
+      <div className="pipeline-name" role="cell">
         {row.title}
         {row.summary && (
           <div className="pipeline-summary">{row.summary}</div>
         )}
       </div>
-      <span className="pipeline-status" data-status={row.status}>
+      <span className="pipeline-status" data-status={row.status} role="cell">
         {row.status}
       </span>
-      <span className="pipeline-time" title={`${row.duration_ms ?? "?"} ms`}>
+      <span className="pipeline-time" role="cell" title={`${row.duration_ms ?? "?"} ms`}>
         {row.duration}
       </span>
-    </>
+    </div>
   );
 }
 

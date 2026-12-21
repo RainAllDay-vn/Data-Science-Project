@@ -105,7 +105,6 @@ export default function FunctionItem({ fn, topScore, showModelText }) {
             <span>{open ? "Hide code" : "Code"}</span>
           </button>
           <CopyButton value={fn.id} label="function id" />
-          <CopyButton value={fn.file} label="file path" />
           <a
             href={fn.source_url}
             target="_blank"

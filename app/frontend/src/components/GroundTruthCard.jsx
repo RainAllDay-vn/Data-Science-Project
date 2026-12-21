@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ExternalIcon } from "./Icons.jsx";
+import { pluralize } from "../utils/pluralize.js";
 
 // Compact card showing the ground-truth evaluation when the PR was merged.
 // Falls back to a small note explaining why evaluation isn't shown.
@@ -17,6 +18,7 @@ export default function GroundTruthCard({ groundTruth }) {
     return <UnavailableNote groundTruth={groundTruth} />;
   }
   const first = groundTruth.first_hit_rank;
+  const positiveCount = groundTruth.positive_count ?? 0;
   return (
     <section className="card gt-card" aria-labelledby="gt-title">
       <div className="gt-head">
@@ -24,8 +26,7 @@ export default function GroundTruthCard({ groundTruth }) {
           Evaluation vs. actual PR diff
         </h2>
         <span className="muted small">
-          {groundTruth.positive_count} changed function
-          {groundTruth.positive_count === 1 ? "" : "s"} in the PR
+          {positiveCount} {pluralize(positiveCount, "changed function")} in the PR
         </span>
       </div>
 
@@ -68,7 +69,9 @@ export default function GroundTruthCard({ groundTruth }) {
         </span>
         {groundTruth.changed_python_files != null && (
           <span className="gt-stat">
-            Changed Python files:
+            {groundTruth.changed_python_files === 1
+              ? "Changed Python file:"
+              : "Changed Python files:"}
             <strong>{groundTruth.changed_python_files}</strong>
           </span>
         )}

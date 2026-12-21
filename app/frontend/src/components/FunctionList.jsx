@@ -72,13 +72,13 @@ export default function FunctionList({
         </button>
         {showFilters && (
           <>
-            <label className="toolbar-control" htmlFor="filter-input">
-              <span className="sr-only">Filter by name, class, or path</span>
+            <label className="toolbar-control filter-control" htmlFor="filter-input">
+              <span className="sr-only">Filter by name, class, or file</span>
               <input
                 id="filter-input"
                 className="filter-input"
                 type="search"
-                placeholder="Filter by name, class, or path…"
+                placeholder="Filter by name, class, or file…"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />

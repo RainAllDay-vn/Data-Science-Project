@@ -1,5 +1,6 @@
 import {
   formatPercentile,
+  lastBucketLabel,
   resolveScoreDistribution,
   SCORE_BAR_LEGEND,
 } from "../utils/scoreDistribution.js";
@@ -15,9 +16,8 @@ import {
  * @param {object} props
  * @param {Array<{rank:number, score?:number}>} props.functions
  * @param {object|null} [props.serverDist]  Raw `response.score_distribution`.
- * @param {number|null} [props.topK]  Top-K used for highlighting.
  */
-export default function ScoreDistribution({ functions, serverDist, topK }) {
+export default function ScoreDistribution({ functions, serverDist }) {
   const resolved = resolveScoreDistribution(serverDist, functions, 12);
   const hist = resolved.histogram;
   const summary = resolved;
@@ -69,7 +69,6 @@ export default function ScoreDistribution({ functions, serverDist, topK }) {
         <svg
           viewBox={`0 0 ${width} ${height}`}
           width="100%"
-          height={height}
           role="img"
           aria-label={`Histogram of ${resolved.count} similarity scores`}
         >
@@ -121,7 +120,7 @@ export default function ScoreDistribution({ functions, serverDist, topK }) {
               fill="currentColor"
               opacity="0.6"
             >
-              1.00
+              {lastBucketLabel(hist) ?? "1.00"}
             </text>
           )}
           {allCollapsed && (
@@ -162,11 +161,6 @@ export default function ScoreDistribution({ functions, serverDist, topK }) {
       </div>
 
       <p className="score-legend">{SCORE_BAR_LEGEND}</p>
-      {topK && (
-        <p className="score-legend muted">
-          Highlighted bucket(s) contain the Top-{topK} candidates.
-        </p>
-      )}
     </section>
   );
 }

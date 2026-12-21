@@ -369,7 +369,41 @@ button:disabled {
   box-shadow: inset 0 0 0 1px var(--border);
 }
 
+.example-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.example-size {
+  font-size: 0.62rem;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.example-size-medium {
+  color: var(--accent-soft-text);
+  background: var(--accent-soft);
+  border-color: transparent;
+}
+
+.example-size-large {
+  color: var(--closed);
+  background: color-mix(in srgb, var(--closed) 14%, transparent);
+  border-color: transparent;
+}
+
 .example-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-family: "Cascadia Code", ui-monospace, Consolas, monospace;
   font-size: 0.8rem;
   padding: 2px 8px;
@@ -629,6 +663,13 @@ button:disabled {
 
 .fn-top .fn-row {
   box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* When the top-ranked row is also a ground-truth match, use the green
+   accent (matching the row's `border-left` and "Actual edit" pill) instead
+   of the brand-red accent. */
+.fn-top.fn-ground-truth .fn-row {
+  box-shadow: inset 3px 0 0 var(--open);
 }
 
 .fn-top .rank {
@@ -1206,22 +1247,21 @@ button:disabled {
 }
 
 .pipeline-table {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  gap: 6px 14px;
+  display: flex;
+  flex-direction: column;
   margin-top: 6px;
 }
 
 .pipeline-row {
-  display: contents;
-}
-
-.pipeline-row > * {
-  padding: 6px 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 10px 0;
   border-bottom: 1px solid var(--border);
 }
 
-.pipeline-row:last-child > * {
+.pipeline-row:last-child {
   border-bottom: none;
 }
 
@@ -1231,13 +1271,18 @@ button:disabled {
 }
 
 .pipeline-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  white-space: nowrap;
+  padding: 3px 10px;
+  line-height: 1.2;
   font-size: 0.72rem;
   font-weight: 650;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  padding: 2px 8px;
   border-radius: 999px;
-  text-align: center;
 }
 
 .pipeline-status[data-status="done"] {
@@ -1269,14 +1314,15 @@ button:disabled {
   font-variant-numeric: tabular-nums;
   font-size: 0.85rem;
   color: var(--text-2);
+  align-self: center;
+  white-space: nowrap;
   text-align: right;
 }
 
 .pipeline-summary {
   font-size: 0.82rem;
   color: var(--muted);
-  padding-left: 14px;
-  margin: 2px 0 10px;
+  margin: 2px 0 0;
 }
 
 /* ---------- Ground truth card (P1 #2) ---------- */
@@ -1560,6 +1606,12 @@ button:disabled {
   overflow-x: auto;
 }
 
+.score-svg-wrap svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
 .score-legend {
   font-size: 0.78rem;
   color: var(--muted);
@@ -1732,8 +1784,8 @@ button:disabled {
 }
 
 .filter-input {
-  flex: 1;
-  min-width: 160px;
+  width: 100%;
+  min-width: 220px;
   font: inherit;
   font-size: 0.88rem;
   padding: 6px 10px;
@@ -1741,6 +1793,14 @@ button:disabled {
   border: 1px solid var(--border-strong);
   background: var(--surface);
   color: var(--text);
+}
+
+/* The filter input's wrapping label is a generic `.toolbar-control`
+   (display: inline-flex → shrink-wraps to its content). Override so it
+   stretches to fill the toolbar row instead of looking like a 50px button. */
+.results-toolbar .filter-control {
+  display: flex;
+  flex: 1 1 220px;
 }
 
 .filter-input:focus-visible {
@@ -1820,8 +1880,16 @@ button:disabled {
   color: var(--text);
 }
 
+.cache-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
 .cache-drawer h3 {
-  margin: 0 0 8px;
+  margin: 0;
   font-size: 0.95rem;
   color: var(--text);
 }
@@ -1876,6 +1944,11 @@ button:disabled {
   color: var(--text-2);
 }
 
+.cache-btn-small {
+  font-size: 0.78rem;
+  padding: 4px 10px;
+}
+
 .cache-btn:hover:not(:disabled) {
   border-color: var(--accent);
   color: var(--accent);
@@ -1889,6 +1962,12 @@ button:disabled {
 .cache-btn-danger:hover:not(:disabled) {
   background: var(--closed);
   color: #fff;
+}
+
+.cache-confirm-text {
+  display: block;
+  width: 100%;
+  margin-bottom: 6px;
 }
 
 .cache-status {

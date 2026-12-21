@@ -1,3 +1,5 @@
+import { pluralize } from "../utils/pluralize.js";
+
 /**
  * Compact, expandable breakdown of skipped/excluded files and the counts the
  * pipeline collected. Shown inside Pipeline / PrSummary when those fields are
@@ -34,7 +36,9 @@ export default function SkippedBreakdown({ stats }) {
       </div>
       {sample.length > 0 && (
         <div className="skipped-sample">
-          <strong className="muted small">Sample ({sample.length} entries shown)</strong>
+          <strong className="muted small">
+            Sample ({sample.length} {pluralize(sample.length, "entry")} shown)
+          </strong>
           <ul className="skipped-sample-list">
             {sample.slice(0, 12).map((s, i) => (
               <li key={i}>

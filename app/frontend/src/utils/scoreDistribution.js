@@ -134,9 +134,29 @@ export function formatPercentile(v) {
   return v.toFixed(3);
 }
 
-/** Legend string shown under the histogram so users don't read bar length as raw similarity. */
+/**
+ * Legend string shown under the histogram so users don't read bar height as raw similarity.
+ * Single concise sentence — the highlighted-bucket note lives here too so we don't repeat it.
+ */
 export const SCORE_BAR_LEGEND =
-  "Bar length = how many candidates landed in that similarity range. Bigger bar = more candidates; the highlighted bucket(s) contain the Top-K.";
+  "Bar height = how many candidates landed in that similarity range. Bigger bar = more candidates; highlighted buckets contain the Top-K.";
+
+/**
+ * Format the rightmost x-axis tick label from the last bucket's `end` value
+ * (e.g. `"0.49"` when the highest bucket ends at 0.49). Returning `null` when
+ * the histogram is empty lets the caller skip the tick entirely instead of
+ * printing "NaN".
+ *
+ * @param {Array<{start:number,end:number}>|null|undefined} hist
+ * @returns {string|null}
+ */
+export function lastBucketLabel(hist) {
+  if (!Array.isArray(hist) || hist.length === 0) return null;
+  const last = hist[hist.length - 1];
+  const v = Number(last?.end);
+  if (!Number.isFinite(v)) return null;
+  return v.toFixed(2);
+}
 
 /**
  * @typedef {Object} ResolvedScoreDistribution
