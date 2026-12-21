@@ -1,10 +1,6 @@
 import { useEffect, useState } from "react";
 import { LinkIcon } from "./Icons.jsx";
-import {
-  clearRecentSearches,
-  loadRecentSearches,
-  pushRecentSearch,
-} from "../utils/recentSearches.js";
+import { loadRecentSearches, pushRecentSearch } from "../utils/recentSearches.js";
 
 const PR_URL_PATTERN = /^https?:\/\/(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/i;
 
@@ -79,11 +75,6 @@ export default function PrForm({
     const list = pushRecentSearch({ url: entry.url, title: entry.title });
     setRecent(list);
     onSubmit(entry.url, { topK, includeModelText });
-  }
-
-  function clearHistory() {
-    clearRecentSearches();
-    setRecent([]);
   }
 
   return (
@@ -177,14 +168,6 @@ export default function PrForm({
               {entry.label}
             </button>
           ))}
-          <button
-            type="button"
-            className="recent-clear"
-            onClick={clearHistory}
-            disabled={loading}
-          >
-            Clear history
-          </button>
         </div>
       )}
     </form>

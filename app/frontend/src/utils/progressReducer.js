@@ -8,15 +8,11 @@
 //
 // Pure: no React, no DOM, no Date.now. Easy to unit-test.
 
-export const STAGES = [
-  "fetch_pr",
-  "download_repo",
-  "parse_functions",
-  "embed_functions",
-  "embed_query",
-  "rank",
-  "ground_truth",
-];
+// Single source of truth for the step keys lives in pipelineSteps.js
+// (PIPELINE_STEP_KEYS / PIPELINE_STEP_TITLES); STAGES is the same list.
+import { PIPELINE_STEP_KEYS } from "./pipelineSteps.js";
+
+export const STAGES = PIPELINE_STEP_KEYS;
 
 export const TERMINAL_STAGES = new Set(["done", "error"]);
 

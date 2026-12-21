@@ -40,11 +40,6 @@ export default function PipelineBreakdown({ response }) {
         >
           {cacheLabel}
         </span>
-        {typeof response?.cache?.model_loaded === "boolean" && (
-          <span className="pipeline-badge">
-            Model {response.cache.model_loaded ? "in memory" : "loaded this run"}
-          </span>
-        )}
       </div>
 
       {showModel && (

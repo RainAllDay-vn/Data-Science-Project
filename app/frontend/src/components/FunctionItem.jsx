@@ -1,37 +1,7 @@
 import { useState } from "react";
-import { CheckIcon, CodeIcon, CopyIcon, ExternalIcon } from "./Icons.jsx";
+import { CodeIcon, ExternalIcon } from "./Icons.jsx";
+import CopyButton from "./CopyButton.jsx";
 import HighlightedCode from "./HighlightedCode.jsx";
-
-function useCopy(text) {
-  const [copied, setCopied] = useState(false);
-  async function copy() {
-    if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Clipboard can be blocked (e.g. not on localhost/https); nothing else to do
-    }
-  }
-  return { copied, copy };
-}
-
-function CopyButton({ value, label }) {
-  const { copied, copy } = useCopy(value);
-  return (
-    <button
-      type="button"
-      className="btn-icon"
-      onClick={copy}
-      title={copied ? "Copied" : `Copy ${label}: ${value}`}
-      aria-label={copied ? `${label} copied` : `Copy ${label}`}
-      disabled={!value}
-    >
-      {copied ? <CheckIcon size={15} /> : <CopyIcon size={15} />}
-    </button>
-  );
-}
 
 export default function FunctionItem({ fn, topScore, showModelText }) {
   const [open, setOpen] = useState(false);

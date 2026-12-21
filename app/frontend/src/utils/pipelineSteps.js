@@ -4,16 +4,23 @@
 //   [{ key, title, status: "done"|"cached"|"skipped"|"error", duration_ms, summary, details }]
 // and a `timings_ms` object keyed by step name. The PipelineBreakdown card
 // shows both — these helpers turn the raw payload into UI-friendly rows.
+//
+// This module is the single source of truth for the 7 pipeline step keys and
+// their human-readable titles; progressReducer.js (STAGES) and
+// ProgressChecklist.jsx derive theirs from here.
 
-export const PIPELINE_STEP_KEYS = [
-  "fetch_pr",
-  "download_repo",
-  "parse_functions",
-  "embed_functions",
-  "embed_query",
-  "rank",
-  "ground_truth",
-];
+// Human-readable titles for the seven pipeline steps, in display order.
+export const PIPELINE_STEP_TITLES = {
+  fetch_pr: "Fetch PR",
+  download_repo: "Download snapshot",
+  parse_functions: "Parse & filter",
+  embed_functions: "Embed functions",
+  embed_query: "Embed query",
+  rank: "Score & rank",
+  ground_truth: "Ground truth",
+};
+
+export const PIPELINE_STEP_KEYS = Object.keys(PIPELINE_STEP_TITLES);
 
 // Cache attribution per step (used to label a step as "cached" when it appears
 // in timings_ms but not in pipeline_steps).
@@ -135,22 +142,5 @@ export function buildPipelineRows(response) {
 }
 
 function titleFor(key) {
-  switch (key) {
-    case "fetch_pr":
-      return "Fetch PR";
-    case "download_repo":
-      return "Download snapshot";
-    case "parse_functions":
-      return "Parse & filter";
-    case "embed_functions":
-      return "Embed functions";
-    case "embed_query":
-      return "Embed query";
-    case "rank":
-      return "Score & rank";
-    case "ground_truth":
-      return "Ground truth";
-    default:
-      return key;
-  }
+  return PIPELINE_STEP_TITLES[key] ?? key;
 }

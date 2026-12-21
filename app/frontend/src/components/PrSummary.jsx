@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { BranchIcon, CheckIcon, CommitIcon, CopyIcon, ExternalIcon } from "./Icons.jsx";
+import { BranchIcon, CommitIcon, ExternalIcon } from "./Icons.jsx";
+import CopyButton from "./CopyButton.jsx";
 import SkippedBreakdown from "./SkippedBreakdown.jsx";
 
 function Stat({ label, value, hint }) {
@@ -8,31 +9,6 @@ function Stat({ label, value, hint }) {
       <dt>{label}</dt>
       <dd>{(value ?? 0).toLocaleString()}</dd>
     </div>
-  );
-}
-
-function CopyButton({ value, label }) {
-  const [copied, setCopied] = useState(false);
-  async function copy() {
-    if (!value) return;
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // ignored
-    }
-  }
-  return (
-    <button
-      type="button"
-      className="btn-icon"
-      onClick={copy}
-      title={copied ? "Copied" : `Copy ${label}`}
-      aria-label={copied ? `${label} copied` : `Copy ${label}`}
-    >
-      {copied ? <CheckIcon size={15} /> : <CopyIcon size={15} />}
-    </button>
   );
 }
 
@@ -68,11 +44,6 @@ function ModelInputBlock({ query, queryPrefix }) {
         </pre>
       )}
       <p className="query-text">{query.text || `${query.title || ""}\n${query.body || ""}`.trim()}</p>
-      <div className="query-meta">
-        {typeof query.title_chars === "number" && <span>title: {query.title_chars} chars</span>}
-        {typeof query.body_chars === "number" && <span>body: {query.body_chars} chars</span>}
-        {typeof query.total_chars === "number" && <span>total: {query.total_chars} chars</span>}
-      </div>
     </div>
   );
 }

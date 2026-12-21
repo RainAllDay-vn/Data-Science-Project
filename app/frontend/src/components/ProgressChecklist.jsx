@@ -1,16 +1,6 @@
 import { useEffect, useState } from "react";
+import { PIPELINE_STEP_TITLES } from "../utils/pipelineSteps.js";
 import { initialProgressState, reduceProgressEvent, STAGES } from "../utils/progressReducer.js";
-
-// Human-readable titles for the six (well, seven) steps.
-const STEP_TITLES = {
-  fetch_pr: "Fetch PR",
-  download_repo: "Download snapshot",
-  parse_functions: "Parse & filter",
-  embed_functions: "Embed functions",
-  embed_query: "Embed query",
-  rank: "Score & rank",
-  ground_truth: "Ground truth",
-};
 
 function defaultStep() {
   return { status: "pending", message: "", percent: null, elapsed_ms: 0 };
@@ -79,7 +69,7 @@ export default function ProgressChecklist({ steps, done, error, onCancel }) {
                 {!running && status === "error" ? "!" : ""}
               </span>
               <span className="progress-main">
-                <span className="progress-name">{STEP_TITLES[stage] ?? stage}</span>
+                <span className="progress-name">{PIPELINE_STEP_TITLES[stage] ?? stage}</span>
                 {step.message && <span className="progress-msg"> — {step.message}</span>}
               </span>
               {running && typeof step.percent === "number" ? (
