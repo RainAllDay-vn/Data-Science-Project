@@ -1,6 +1,6 @@
 import {
+  computeHistogramTicks,
   formatPercentile,
-  lastBucketLabel,
   resolveScoreDistribution,
   SCORE_BAR_LEGEND,
 } from "../utils/scoreDistribution.js";
@@ -45,12 +45,16 @@ export default function ScoreDistribution({ functions, serverDist }) {
   const barAreaW = width - padX * 2;
   const barAreaH = height - padTop - padBottom;
   const maxCount = Math.max(1, ...hist.map((b) => b.count));
-  const barWidth = hist.length > 0 ? barAreaW / hist.length - 2 : 0;
+  // Each bucket gets a `slot`-wide column; the bar inside it is 2px narrower,
+  // leaving a 2px gap between bars. computeHistogramTicks places tick labels
+  // on the same slot grid (interior ticks sit on the gap midpoints), so the
+  // two must stay in sync.
+  const slot = hist.length > 0 ? barAreaW / hist.length : 0;
+  const barWidth = slot - 2;
 
-  // When all buckets collapse to a single value (every score identical),
-  // every bucket has start === end. Render only one centered label so we
-  // don't print the same number N times.
-  const allCollapsed = hist.length > 0 && hist.every((b) => b.start === b.end);
+  // X-axis ticks on the bin edges; empty when every bucket is collapsed
+  // (start === end) — that case renders a single centred label instead.
+  const ticks = computeHistogramTicks(hist, { width, padX });
   const caption =
     resolved.source === "server"
       ? `across all ${resolved.count} candidates`
@@ -83,58 +87,34 @@ export default function ScoreDistribution({ functions, serverDist }) {
           />
           {hist.map((b, i) => {
             const h = maxCount > 0 ? (b.count / maxCount) * barAreaH : 0;
-            const x = padX + i * (barWidth + 2);
+            const x = padX + i * slot;
             const y = height - padBottom - h;
             const fill = b.contains_top_k ? "var(--accent)" : "var(--border-strong)";
             return (
-              <g key={i}>
-                <rect
-                  x={x}
-                  y={y}
-                  width={Math.max(barWidth, 2)}
-                  height={Math.max(h, b.count > 0 ? 2 : 0)}
-                  rx={2}
-                  fill={fill}
-                />
-                {!allCollapsed && (
-                  <text
-                    x={x + Math.max(barWidth, 2) / 2}
-                    y={height - padBottom + 12}
-                    textAnchor="middle"
-                    fontSize="9"
-                    fill="currentColor"
-                    opacity="0.6"
-                  >
-                    {b.start.toFixed(2)}
-                  </text>
-                )}
-              </g>
+              <rect
+                key={i}
+                x={x}
+                y={y}
+                width={Math.max(barWidth, 2)}
+                height={Math.max(h, b.count > 0 ? 2 : 0)}
+                rx={2}
+                fill={fill}
+              />
             );
           })}
-          {!allCollapsed && (
+          {ticks.map((t, i) => (
             <text
-              x={width - padX}
+              key={`tick-${i}`}
+              x={t.x}
               y={height - padBottom + 12}
-              textAnchor="end"
+              textAnchor={t.textAnchor}
               fontSize="9"
               fill="currentColor"
               opacity="0.6"
             >
-              {lastBucketLabel(hist) ?? "1.00"}
+              {t.label}
             </text>
-          )}
-          {allCollapsed && (
-            <text
-              x={width / 2}
-              y={height - padBottom + 12}
-              textAnchor="middle"
-              fontSize="9"
-              fill="currentColor"
-              opacity="0.6"
-            >
-              {hist[0].start.toFixed(2)}
-            </text>
-          )}
+          ))}
         </svg>
       </div>
 

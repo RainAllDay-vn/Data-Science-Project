@@ -142,6 +142,71 @@ export const SCORE_BAR_LEGEND =
   "Bar height = how many candidates landed in that similarity range. Bigger bar = more candidates; highlighted buckets contain the Top-K.";
 
 /**
+ * Format a histogram x-axis tick value, normalizing negative zero: bucket
+ * boundaries near 0 can round to "-0.00", which reads as a bug. Returns
+ * `null` for non-finite / nullish input so callers can skip the tick.
+ *
+ * @param {number|string|null|undefined} value
+ * @param {number} [digits=2]
+ * @returns {string|null}
+ */
+export function formatTick(value, digits = 2) {
+  if (value == null) return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  const rounded = Number(n.toFixed(digits));
+  return (Object.is(rounded, -0) ? 0 : rounded).toFixed(digits);
+}
+
+/**
+ * Compute the x-axis tick layout for the ScoreDistribution histogram.
+ *
+ * Labels sit on BIN EDGES (what histograms actually show), not bar centres:
+ *
+ *   - first edge (hist[0].start): left-aligned at `padX`
+ *   - interior edges (hist[i].start): centred on the boundary between bar
+ *     i-1 and bar i. Bars are laid out as x_i = padX + i*slot with a 2px
+ *     gap, so the visual boundary is the gap midpoint padX + i*slot - 1.
+ *   - last edge (hist[n-1].end): right-aligned at `width - padX`
+ *
+ * When every bucket is collapsed (start === end, e.g. one identical score
+ * repeated) a single centred label is returned instead of the same number
+ * repeated per edge. Interior edges are thinned (stride grows until
+ * stride*slot >= minSpacing) so 2-decimal labels never overlap when there
+ * are many narrow buckets; the first and last edges always render.
+ *
+ * @param {Array<{start:number,end:number}>|null|undefined} hist
+ * @param {{width?:number,padX?:number,minSpacing?:number}} [geom]
+ *   Geometry matching ScoreDistribution.jsx (defaults 520 / 8 / 32).
+ * @returns {Array<{label:string,x:number,textAnchor:"start"|"middle"|"end"}>}
+ */
+export function computeHistogramTicks(hist, { width = 520, padX = 8, minSpacing = 32 } = {}) {
+  if (!Array.isArray(hist) || hist.length === 0) return [];
+  const n = hist.length;
+
+  if (hist.every((b) => Number(b?.start) === Number(b?.end))) {
+    const label = formatTick(hist[0]?.start);
+    return label == null ? [] : [{ label, x: width / 2, textAnchor: "middle" }];
+  }
+
+  // Must match the bar layout in ScoreDistribution.jsx: bar i spans
+  // [padX + i*slot, padX + i*slot + slot - 2].
+  const slot = (width - padX * 2) / n;
+  const stride = Math.max(1, Math.ceil(minSpacing / slot));
+
+  const ticks = [];
+  const first = formatTick(hist[0]?.start);
+  if (first != null) ticks.push({ label: first, x: padX, textAnchor: "start" });
+  for (let i = stride; i <= n - stride; i += stride) {
+    const label = formatTick(hist[i]?.start);
+    if (label != null) ticks.push({ label, x: padX + i * slot - 1, textAnchor: "middle" });
+  }
+  const last = formatTick(hist[n - 1]?.end);
+  if (last != null) ticks.push({ label: last, x: width - padX, textAnchor: "end" });
+  return ticks;
+}
+
+/**
  * Format the rightmost x-axis tick label from the last bucket's `end` value
  * (e.g. `"0.49"` when the highest bucket ends at 0.49). Returning `null` when
  * the histogram is empty lets the caller skip the tick entirely instead of
@@ -153,9 +218,7 @@ export const SCORE_BAR_LEGEND =
 export function lastBucketLabel(hist) {
   if (!Array.isArray(hist) || hist.length === 0) return null;
   const last = hist[hist.length - 1];
-  const v = Number(last?.end);
-  if (!Number.isFinite(v)) return null;
-  return v.toFixed(2);
+  return formatTick(last?.end);
 }
 
 /**

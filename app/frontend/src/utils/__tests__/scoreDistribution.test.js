@@ -11,13 +11,18 @@ import assert from "node:assert/strict";
 
 import {
   computeHistogram,
+  computeHistogramTicks,
   computeSummary,
   topOneVsTwoGap,
   formatPercentile,
+  formatTick,
   SCORE_BAR_LEGEND,
   lastBucketLabel,
   resolveScoreDistribution,
 } from "../scoreDistribution.js";
+
+// Must match the SVG geometry in ScoreDistribution.jsx (width / padX).
+const TICK_GEOM = { width: 520, padX: 8 };
 
 // ---------- histogram ----------
 
@@ -145,6 +150,165 @@ test("lastBucketLabel returns the last bucket's end as a 2-decimal string", () =
 test("lastBucketLabel returns null for malformed bucket entries", () => {
   assert.equal(lastBucketLabel([{ start: 0, end: "bad" }]), null);
   assert.equal(lastBucketLabel([{ start: 0, end: NaN }]), null);
+});
+
+// ---------- formatTick (negative-zero normalization) ----------
+
+test("formatTick formats values with 2 decimals by default", () => {
+  assert.equal(formatTick(0.456), "0.46");
+  assert.equal(formatTick(1), "1.00");
+  assert.equal(formatTick(0.5), "0.50");
+});
+
+test("formatTick normalizes negative zero ('-0.00') to '0.00'", () => {
+  // Bucket boundaries near zero can round to -0.00 (e.g. lo = -0.001 edge
+  // starts); ticks must never print "-0.00".
+  assert.equal(formatTick(-0), "0.00");
+  assert.equal(formatTick(-0.001), "0.00");
+  assert.equal(formatTick(-0.004), "0.00");
+  assert.equal(formatTick(-0.0000001), "0.00");
+});
+
+test("formatTick keeps genuinely negative values negative", () => {
+  assert.equal(formatTick(-0.006), "-0.01");
+  assert.equal(formatTick(-0.5), "-0.50");
+});
+
+test("formatTick honours the digits argument", () => {
+  assert.equal(formatTick(0.456, 1), "0.5");
+  assert.equal(formatTick(-0.0004, 1), "0.0");
+});
+
+test("formatTick returns null for non-finite / nullish input", () => {
+  assert.equal(formatTick(null), null);
+  assert.equal(formatTick(undefined), null);
+  assert.equal(formatTick(Number.NaN), null);
+  assert.equal(formatTick(Number.POSITIVE_INFINITY), null);
+  assert.equal(formatTick("bad"), null);
+});
+
+// ---------- computeHistogramTicks (bin-edge x-axis layout) ----------
+
+test("computeHistogramTicks returns [] for empty or malformed histograms", () => {
+  assert.deepEqual(computeHistogramTicks([], TICK_GEOM), []);
+  assert.deepEqual(computeHistogramTicks(null, TICK_GEOM), []);
+  assert.deepEqual(computeHistogramTicks(undefined, TICK_GEOM), []);
+  assert.deepEqual(computeHistogramTicks("nope", TICK_GEOM), []);
+});
+
+test("computeHistogramTicks places the first label left-aligned on the first bin edge", () => {
+  const hist = [
+    { start: 0, end: 0.5, count: 1, contains_top_k: false },
+    { start: 0.5, end: 1, count: 1, contains_top_k: false },
+  ];
+  const ticks = computeHistogramTicks(hist, TICK_GEOM);
+  assert.equal(ticks[0].label, "0.00");
+  assert.equal(ticks[0].x, 8); // padX
+  assert.equal(ticks[0].textAnchor, "start");
+});
+
+test("computeHistogramTicks centers interior labels on the boundary between adjacent bars", () => {
+  // slot = (520 - 2*8) / 2 = 252; the visual boundary between bar 0 and bar 1
+  // is the midpoint of the 2px inter-bar gap: padX + 1*slot - 1 = 259.
+  const hist = [
+    { start: 0, end: 0.5, count: 1, contains_top_k: false },
+    { start: 0.5, end: 1, count: 1, contains_top_k: false },
+  ];
+  const ticks = computeHistogramTicks(hist, TICK_GEOM);
+  assert.equal(ticks.length, 3);
+  assert.equal(ticks[1].label, "0.50");
+  assert.equal(ticks[1].x, 259);
+  assert.equal(ticks[1].textAnchor, "middle");
+});
+
+test("computeHistogramTicks right-aligns the final label on the last bin edge", () => {
+  const hist = [
+    { start: 0, end: 0.5, count: 1, contains_top_k: false },
+    { start: 0.5, end: 1, count: 1, contains_top_k: false },
+  ];
+  const ticks = computeHistogramTicks(hist, TICK_GEOM);
+  assert.equal(ticks[ticks.length - 1].label, "1.00");
+  assert.equal(ticks[ticks.length - 1].x, 512); // width - padX
+  assert.equal(ticks[ticks.length - 1].textAnchor, "end");
+});
+
+test("computeHistogramTicks handles a single bucket with just two edge labels", () => {
+  const hist = [{ start: 0.4, end: 0.49, count: 3, contains_top_k: false }];
+  assert.deepEqual(computeHistogramTicks(hist, TICK_GEOM), [
+    { label: "0.40", x: 8, textAnchor: "start" },
+    { label: "0.49", x: 512, textAnchor: "end" },
+  ]);
+});
+
+test("computeHistogramTicks shows one centered label when every bucket is collapsed", () => {
+  // Every score identical → all buckets have start === end (server dists can
+  // send this). Printing the same number on every edge is noise.
+  const hist = [
+    { start: 0.75, end: 0.75, count: 1, contains_top_k: true },
+    { start: 0.75, end: 0.75, count: 1, contains_top_k: false },
+  ];
+  assert.deepEqual(computeHistogramTicks(hist, TICK_GEOM), [
+    { label: "0.75", x: 260, textAnchor: "middle" },
+  ]);
+});
+
+test("computeHistogramTicks keeps the last interior label clear of the final label (0.45/0.51 regression)", () => {
+  // 12 buckets ending at 0.51. Under the old bar-centre labelling, the last
+  // bucket's start ("0.45") was centred under the final bar (~x=490), which
+  // collided with the right-aligned "0.51" at x=512.
+  const hist = Array.from({ length: 12 }, (_, i) =>
+    i < 11
+      ? { start: i * 0.04090909090909091, end: (i + 1) * 0.04090909090909091, count: 1, contains_top_k: false }
+      : { start: 0.45, end: 0.51, count: 2, contains_top_k: true }
+  );
+  const ticks = computeHistogramTicks(hist, TICK_GEOM);
+  const last = ticks[ticks.length - 1];
+  const secondLast = ticks[ticks.length - 2];
+  assert.equal(secondLast.label, "0.45");
+  assert.equal(secondLast.textAnchor, "middle");
+  assert.equal(secondLast.x, 8 + 11 * 42 - 1); // centred on the last bin edge, not the bar centre
+  assert.equal(last.label, "0.51");
+  assert.equal(last.textAnchor, "end");
+  assert.ok(last.x - secondLast.x >= 24, `gap ${last.x - secondLast.x}`);
+});
+
+test("computeHistogramTicks thins interior labels when buckets get too narrow to fit them", () => {
+  // 40 buckets → slot ≈ 12.6px, narrower than a 2-decimal label (~20px at
+  // font-size 9), so interior edges must be skipped. First/last always stay.
+  const hist = Array.from({ length: 40 }, (_, i) => ({
+    start: i / 40,
+    end: (i + 1) / 40,
+    count: 1,
+    contains_top_k: false,
+  }));
+  const ticks = computeHistogramTicks(hist, TICK_GEOM);
+  assert.equal(ticks[0].x, 8);
+  assert.equal(ticks[ticks.length - 1].x, 512);
+  assert.ok(ticks.length < 40, `expected thinning, got ${ticks.length} ticks`);
+  for (let i = 1; i < ticks.length; i++) {
+    assert.ok(ticks[i].x > ticks[i - 1].x, `x not increasing at ${i}`);
+    assert.ok(ticks[i].x - ticks[i - 1].x >= 24, `gap ${ticks[i].x - ticks[i - 1].x} too small at ${i}`);
+  }
+});
+
+test("computeHistogramTicks normalizes -0.00 edge labels to 0.00", () => {
+  const hist = [
+    { start: -0.001, end: 0.25, count: 1, contains_top_k: false },
+    { start: 0.25, end: 0.5, count: 1, contains_top_k: false },
+  ];
+  const ticks = computeHistogramTicks(hist, TICK_GEOM);
+  assert.equal(ticks[0].label, "0.00");
+});
+
+test("computeHistogramTicks skips ticks whose bucket bounds are not finite numbers", () => {
+  const hist = [
+    { start: "bad", end: 0.5, count: 1, contains_top_k: false },
+    { start: 0.5, end: 1, count: 1, contains_top_k: false },
+  ];
+  assert.deepEqual(computeHistogramTicks(hist, TICK_GEOM), [
+    { label: "0.50", x: 259, textAnchor: "middle" },
+    { label: "1.00", x: 512, textAnchor: "end" },
+  ]);
 });
 
 // ---------- resolveScoreDistribution (server vs client) ----------
