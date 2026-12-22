@@ -67,10 +67,4 @@
 \input{content/Chapter7}
 \input{content/Chapter8}
 
-% Keep the bibliography numbered like the reference report.
-\renewcommand{\bibname}{References}
-\patchcmd{\thebibliography}{\chapter*}{\chapter}{}{\errmessage{Cannot number bibliography}}
-\bibliographystyle{plain}
-\bibliography{Refs/references}
-
 \end{document}

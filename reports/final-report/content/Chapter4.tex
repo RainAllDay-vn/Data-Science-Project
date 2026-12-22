@@ -4,34 +4,38 @@
 \section{System Architecture}
 \label{sec:system-architecture}
 
-The implementation separates offline dataset construction from online function retrieval (Figure~\ref{fig:system-architecture}). The offline pipeline collects Python package and GitHub metadata, constructs task instances, and turns each patch into candidate functions at the associated base commit. Step~5 extracts query--function pairs; Step~6 scores candidates and mines negatives; Step~7 retains pairs and negative candidates under rank rules. An optional Step~8 constructs listwise reranking training data. This last stage is a data preparation path, not a component of the online demo.
+The implementation separates offline dataset construction from online function retrieval (Figure~\ref{fig:system-architecture}). The offline pipeline runs in seven steps: Step~1 collects top PyPI packages; Step~2 resolves valid GitHub repository URLs; Step~3 fetches pull requests and linked issues; Step~4 assembles the task dataset; Step~5 extracts query--function pairs from base-commit snapshots; Step~6 scores candidates and mines hard negatives; and Step~7 retains pairs and negatives under rank rules.
 
 \begin{figure}[htbp]
 \centering
 \resizebox{\textwidth}{!}{%
 \begin{tikzpicture}[
-  box/.style={draw, rounded corners, align=center, minimum height=1.15cm, text width=2.35cm, font=\small},
+  box/.style={draw, rounded corners, align=center, minimum height=1.3cm, text width=2.65cm, font=\small},
   flow/.style={-{Stealth[length=2mm]}, thick}]
-  \node[anchor=west,font=\bfseries] at (0,1.3) {Offline Data Pipeline};
-  \node[box] (collect) at (0,0) {PyPI / GitHub\\collection};
-  \node[box] (s5) at (3,0) {Step 5\\extract pairs};
-  \node[box] (s6) at (6,0) {Step 6\\mine negatives};
-  \node[box] (s7) at (9,0) {Step 7\\filter ranks};
-  \node[box,dashed] (s8) at (12,0) {Step 8\\optional rerank data};
-  \draw[flow] (collect) -- (s5);
+  \node[anchor=west,font=\bfseries] at (-1.35,1.15) {Offline Data Pipeline (7 Steps)};
+  \node[box] (s1) at (0,0) {Step 1\\top PyPI packages};
+  \node[box] (s2) at (3.35,0) {Step 2\\resolve GitHub URLs};
+  \node[box] (s3) at (6.7,0) {Step 3\\fetch PRs \& issues};
+  \node[box] (s4) at (10.05,0) {Step 4\\assemble dataset};
+  \node[box] (s5) at (10.05,-1.95) {Step 5\\extract pairs};
+  \node[box] (s6) at (6.7,-1.95) {Step 6\\mine negatives};
+  \node[box] (s7) at (3.35,-1.95) {Step 7\\filter ranks};
+  \draw[flow] (s1) -- (s2);
+  \draw[flow] (s2) -- (s3);
+  \draw[flow] (s3) -- (s4);
+  \draw[flow] (s4) -- (s5);
   \draw[flow] (s5) -- (s6);
   \draw[flow] (s6) -- (s7);
-  \draw[flow] (s7) -- (s8);
-  \node[anchor=west,font=\bfseries] at (0,-1.35) {Online Demo Application};
-  \node[box] (url) at (0,-2.7) {User\\PR URL};
-  \node[box] (api) at (3,-2.7) {Backend\\API};
-  \node[box] (snapshot) at (6,-2.7) {GitHub base\\commit snapshot};
-  \node[box] (extract) at (0,-4.5) {Function\\extraction};
-  \node[box] (rank) at (3,-4.5) {Bi-encoder\\ranking};
-  \node[box] (ui) at (6,-4.5) {Frontend UI\\ranked results};
+  \node[anchor=west,font=\bfseries] at (-1.35,-3.35) {Online Demo Application};
+  \node[box] (url) at (0,-4.55) {User\\PR URL};
+  \node[box] (api) at (3.35,-4.55) {Backend\\API};
+  \node[box] (snapshot) at (6.7,-4.55) {GitHub base\\commit snapshot};
+  \node[box] (ui) at (0,-6.45) {Frontend UI\\ranked results};
+  \node[box] (rank) at (3.35,-6.45) {Bi-encoder\\ranking};
+  \node[box] (extract) at (6.7,-6.45) {Function\\extraction};
   \draw[flow] (url) -- (api);
   \draw[flow] (api) -- (snapshot);
-  \draw[flow] (snapshot.south) -- ++(0,-0.3) -| (extract.north);
+  \draw[flow] (snapshot) -- (extract);
   \draw[flow] (extract) -- (rank);
   \draw[flow] (rank) -- (ui);
 \end{tikzpicture}%
@@ -83,7 +87,7 @@ Step~5 defaults to \texttt{data/tasks}, the tier file \texttt{data/repo\_tiers.j
 
 Step~7 reads mined Parquet or legacy JSONL and defaults to positive ranks 0--10 inclusive and negative ranks 3--25 inclusive, retaining a row only when at least one eligible negative remains. A rank is a score rank, and equal scores can share it. These are selection rules, not evidence of retrieval improvement. Optional Step~8 accepts a local JSONL input via \texttt{--data\_path} and constructs reranking examples subject to the tied-rank failure and nominal input-index split described in Section~\ref{sec:methods-finetuning}; a filtered Parquet output must first be converted or otherwise supplied in the expected input form. The orchestrator \texttt{pipeline\_runner.py} also offers staged and streaming modes, with configurable staging and cloud synchronization.
 
-For interrupted processing, Steps~6 and 7 skip existing nonempty Parquet outputs unless overwrite is requested; Step~6 retries a Parquet file after a CUDA out-of-memory error with a reduced batch size. Step~3's interrupt message instructs the operator to rerun it, but this does not establish complete recovery semantics for every failure. Documented retry and recovery gaps remain \placeholder{verify remaining retry and recovery behavior}. Exact dependency and environment versions remain \placeholder{record verified environment and dependency lock versions}; the actual GPU or cloud configuration remains \placeholder{record hardware and cloud configuration}. End-to-end runtime remains \placeholder{measure end-to-end pipeline runtime and conditions}.
+For interrupted processing, Steps~6 and 7 skip existing nonempty Parquet outputs unless overwrite is requested; Step~6 retries a Parquet file after a CUDA out-of-memory error with a reduced batch size. Step~3's interrupt message instructs the operator to rerun it, though full recovery across every failure mode has not been exhaustively verified.
 
 The demo runs separately: install the backend requirements and start \path{uvicorn app.main:app --reload} from \texttt{app/backend/}; install frontend packages and run \path{npm run dev} from \texttt{app/frontend/}. The optional \texttt{GITHUB\_TOKEN} configures GitHub access, and \texttt{RANKER\_MODEL} selects the inference checkpoint. The first model load and an uncached repository require additional work; cached function records are keyed by repository and SHA, and embeddings additionally depend on the model. Cache reuse is an implementation feature, not a measured latency guarantee.
 
@@ -123,5 +127,3 @@ An example input is the PR URL \url{https://github.com/makinacorpus/easydict/pul
 Eligibility is determined before ranking. The shared parser examines Python files using the AST and skips files over 1 MiB or files that cannot be parsed. Normally a path containing \texttt{test}, case-insensitively, is excluded; for repositories owned by \texttt{pytest-dev}, the exception permits such directory names but still excludes filenames containing \texttt{test}. The extractor records synchronous \texttt{FunctionDef} nodes and class methods, so asynchronous definitions are not candidates. Candidate IDs are dictionary keys; if IDs collide, the last encountered definition is retained. Root-level file IDs acquire the repository's top-folder prefix. These rules limit the searchable universe and may omit a relevant function before the model is applied.
 
 The ranker prefixes the PR title and body with its query instruction, embeds that text and each candidate's model text, and sorts the dot products of normalized embeddings in descending order. The default request returns up to 10 functions; \texttt{top\_k} can request 1--50. Each result links to the base-SHA source lines and includes its rank and similarity score. The frontend displays the PR and the ranked list with loading and error states, and can show pipeline and score diagnostics. The GitHub download path rejects archives over 500 MiB; the README describes the demo as intended for public repositories.
-
-A live ranked JSON snippet for this input is \placeholder{capture observed ranked response with function path, name, rank, and score}. The corresponding observed latency is \placeholder{measure live request latency and state cache and hardware conditions}. Without those observations, the example URL demonstrates the input contract only, and the saved offline label is not presented as a prediction by the online model.

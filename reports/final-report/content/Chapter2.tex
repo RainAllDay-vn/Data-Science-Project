@@ -24,7 +24,7 @@ The collection begins with packages ranked by PyPI download counts and searches 
 
 The collection pipeline fetches PRs through the GitHub API and identifies issue references in PR titles, descriptions, and commit messages using resolving language such as ``fixes'' or ``closes.'' Collection is capped at 3,000 PRs per repository with rate-limit backoff, which bounds API cost on large projects but can omit older history on very active repositories. Task assembly requires a merged PR with at least one resolved issue, a nonempty issue-derived problem statement, and a nonempty non-test patch. These rules link a natural-language problem to an observed code change, though keyword matching and inaccessible records can omit legitimate fixes.
 
-From these repositories, the collection yields \edaPrs{} PRs, \edaCandidateTasks{} candidate tasks, and \edaAssembledTasks{} assembled, deduplicated tasks. Section~\ref{sec:data-eda} reports the downstream stage counts and compares snapshots across collection summaries (Table~\ref{tab:data-snapshots}).
+From these repositories, the collection yields \edaPrs{} PRs, \edaCandidateTasks{} candidate tasks, and \edaAssembledTasks{} assembled, deduplicated tasks. Section~\ref{sec:data-eda} reports the downstream stage counts and data distributions.
 
 \section{Integration and Cleaning}
 \label{sec:data-integration}
@@ -115,23 +115,6 @@ The automated identity check found no positive target in its own negative pool a
 \end{figure}
 
 Repeated queries complicate evaluation. The EDA records \edaExpandedDupRows{} expanded and \edaFilteredDupRows{} filtered extra exact-query occurrences (computed as rows minus distinct queries within repository-level processing). Because multiple target functions from one task share the same query, these counts reflect multi-target expansion rather than duplicate tasks, pairwise matches, or cross-split leakage alone. The summary also reports \edaLargeHeavyPct{} for filtered instances in large and heavy repository tiers, though that figure is repository-weighted and should not be read as a share of globally distinct tasks.
-
-Because the available collection summaries use different populations and count units, they are reported separately in Table~\ref{tab:data-snapshots}. The manifest counts mining and filtering in instances (\manifestRetentionPct{} overall retention), whereas the EDA separates query--function pairs from distinct tasks, and the progress report covers an earlier mining list of 7,773 repositories. Differences across rows should therefore not be interpreted as a single cross-snapshot funnel.
-
-\begin{table}[tbp]
-\centering
-\caption{Comparison of reported collection snapshots}
-\label{tab:data-snapshots}
-\begin{tabular}{p{0.20\linewidth}p{0.36\linewidth}p{0.31\linewidth}}
-\toprule
-Source & Reported volume & Scope / limitation \\
-\midrule
-Saved EDA & \edaPrs{} PRs; \edaMinedPairs{} mined and \edaFilteredPairs{} filtered pairs & 7,654 processed at filtering; \edaFilteredRepos{} with pairs \\
-Manifest & \manifestMinedInstances{} mined and \manifestFilteredInstances{} filtered instances & \manifestCompletedRepos{} completed repositories; \manifestRetentionPct{} retention \\
-Progress report & Approximately 4.69 million PRs & 7,773 repository mining list; later stages not comparable here \\
-\bottomrule
-\end{tabular}
-\end{table}
 
 \section{Training Examples and Hard Negatives}
 \label{sec:data-training}
