@@ -13,7 +13,14 @@ Because patch-derived labels record only which existing functions were modified,
 \section{PyPI and GitHub Sources}
 \label{sec:data-sources}
 
-The collection begins with packages ranked by PyPI download counts and searches their metadata for GitHub repository links. This yields \edaPackages{} packages, 9,512 valid GitHub links, and \edaValidGithubRepos{} distinct repositories; 282 repositories are associated with multiple packages. Normalizing links and deduplicating repositories prevents the same project from being counted once for every associated package. Because the sampling frame favors popular packages with usable links, the dataset reflects widely used Python projects rather than the entire ecosystem.
+The collection begins with packages ranked by PyPI download counts and searches their metadata for GitHub repository links (Figure~\ref{fig:data-sources-pipeline}). This yields \edaPackages{} packages, 9,512 valid GitHub links, and \edaValidGithubRepos{} distinct repositories; 282 repositories are associated with multiple packages. Normalizing links and deduplicating repositories prevents the same project from being counted once for every associated package. Because the sampling frame favors popular packages with usable links, the dataset reflects widely used Python projects rather than the entire ecosystem.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=\linewidth]{data_sources_pipeline.jpg}
+\caption{Collection logic from PyPI download rankings to assembled, deduplicated tasks}
+\label{fig:data-sources-pipeline}
+\end{figure}
 
 The collection pipeline fetches PRs through the GitHub API and identifies issue references in PR titles, descriptions, and commit messages using resolving language such as ``fixes'' or ``closes.'' Collection is capped at 3,000 PRs per repository with rate-limit backoff, which bounds API cost on large projects but can omit older history on very active repositories. Task assembly requires a merged PR with at least one resolved issue, a nonempty issue-derived problem statement, and a nonempty non-test patch. These rules link a natural-language problem to an observed code change, though keyword matching and inaccessible records can omit legitimate fixes.
 
@@ -22,7 +29,14 @@ From these repositories, the collection yields \edaPrs{} PRs, \edaCandidateTasks
 \section{Integration and Cleaning}
 \label{sec:data-integration}
 
-Assembly records the repository, PR number, linked issue numbers, base commit, problem statement, hints, creation time, and patch. The identifier combines repository and PR identity, allowing downstream records to retain their provenance even after a task expands into several function pairs. The problem statement is formed from linked issue text; optional hints come from issue comments before the first PR commit. Downstream function extraction (Section~\ref{sec:data-functions}) uses the problem statement as its query, rather than automatically appending the hint or the reference patch.
+Assembly records the repository, PR number, linked issue numbers, base commit, problem statement, hints, creation time, and patch (Figure~\ref{fig:data-integration-schema}). The identifier combines repository and PR identity, allowing downstream records to retain their provenance even after a task expands into several function pairs. The problem statement is formed from linked issue text; optional hints come from issue comments before the first PR commit. Downstream function extraction (Section~\ref{sec:data-functions}) uses the problem statement as its query, rather than automatically appending the hint or the reference patch.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=0.85\linewidth]{data_integration_schema.png}
+\caption{Task record integration and patch separation logic}
+\label{fig:data-integration-schema}
+\end{figure}
 
 The pipeline separates test changes from the implementation patch and excludes the test patch from the consolidated training record. This makes the implementation change the source of function labels, while avoiding the assumption that test functions themselves are the intended retrieval targets. Grouping by repository enables each base revision and its candidate functions to be processed together. Assembled tasks are deduplicated before downstream extraction, though tasks sharing linked issues, similar descriptions, or the same repository still require careful handling when defining evaluation splits.
 
@@ -31,7 +45,14 @@ Inaccessible issues, missing patches, and unparseable source revisions also act 
 \section{Function Extraction and Relevance Labels}
 \label{sec:data-functions}
 
-The extraction stage checks out the task's base commit and parses repository Python files into an abstract syntax tree (AST). It collects function and method spans and their source text, then maps patch lines to the pre-fix structure. For a mapped removal in an existing function, the corresponding base-revision function becomes a positive target. Each such target produces a separate row with the same query, provenance, and a pool of other extracted functions. This representation allows a fix spanning several functions to supply several positive pairs without confusing the number of pairs with the number of tasks.
+The extraction stage checks out the task's base commit and parses repository Python files into an abstract syntax tree (AST). It collects function and method spans and their source text, then maps patch lines to the pre-fix structure (Figure~\ref{fig:data-function-extraction}). For a mapped removal in an existing function, the corresponding base-revision function becomes a positive target. Each such target produces a separate row with the same query, provenance, and a pool of other extracted functions. This representation allows a fix spanning several functions to supply several positive pairs without confusing the number of pairs with the number of tasks.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=\linewidth]{data_function_extraction.png}
+\caption{Illustrative AST function extraction, patch-to-label mapping, and negative-pool construction}
+\label{fig:data-function-extraction}
+\end{figure}
 
 The mapping has consequential boundaries. The extractor selects ordinary Python function definitions and methods, skips asynchronous definitions, and restricts test paths; source files above the parser's size limit or files that fail parsing do not provide candidates. Patch additions are marked newly added and are not themselves used to identify an existing positive; only deleted lines mapped to existing functions can identify one. Changes outside recognized functions, newly introduced functions, and addition-only edits may therefore produce no positive even when the fix is valid. Test-path filtering also includes a special case for the \texttt{pytest} repository. Finally, duplicate function identifiers can overwrite earlier entries in the extracted mapping.
 
@@ -82,14 +103,14 @@ Filtered & \edaFilteredPairs{} & \edaFilteredTasks{} \\
 \label{fig:data-funnel}
 \end{figure}
 
-The selection rule favors examples already ranked highly by the mining model. In the expanded snapshot, 24.3\% of pairs have positive score rank 0--10; all filtered pairs satisfy that cutoff. The default filter also requires at least one negative at rank 3--25. The median positive rank shifts from \edaRankBeforeMedian{} to \edaRankAfterMedian{} after selection. Because ties share a rank, the 0--10 cutoff covers eleven rank values rather than a fixed eleven-function cap. This reflects the filtered training distribution, not retrieval performance on unseen tasks.
+The selection rule favors examples already ranked highly by the mining model. In the expanded snapshot, 24.3\% of pairs have positive score rank 0--10, while nearly half fall past rank~100; all filtered pairs satisfy the 0--10 cutoff (Figure~\ref{fig:data-audit}). The default filter also requires at least one negative at rank 3--25, which removes only 2,313 pairs (1.1\%) inside ranks 0--10 and leaves the within-window rank distribution nearly unchanged. The median positive rank shifts from \edaRankBeforeMedian{} to \edaRankAfterMedian{} after selection. Because ties share a rank, the 0--10 cutoff covers eleven rank values rather than a fixed eleven-function cap. This reflects the filtered training distribution, not retrieval performance on unseen tasks.
 
-The automated identity check found no positive target in its own negative pool across the \edaMinedPairs{} mined, \edaExpandedPairs{} expanded, and \edaFilteredPairs{} filtered pairs scanned (Figure~\ref{fig:data-audit}). This verifies exact identity only; it cannot rule out semantically relevant negatives, incomplete patch labels, duplicate tasks across splits, or other forms of leakage. No manual relevance audit has been conducted on this snapshot.
+The automated identity check found no positive target in its own negative pool across the \edaMinedPairs{} mined, \edaExpandedPairs{} expanded, and \edaFilteredPairs{} filtered pairs scanned. This verifies exact identity only; it cannot rule out semantically relevant negatives, incomplete patch labels, duplicate tasks across splits, or other forms of leakage. No manual relevance audit has been conducted on this snapshot.
 
 \begin{figure}[tbp]
 \centering
-\IfFileExists{figures/eda_cutoff_leakage_audit_neutral.png}{\includegraphics[width=0.9\linewidth]{figures/eda_cutoff_leakage_audit_neutral.png}}{\figplaceholder{0.8\linewidth}{4cm}{EDA rank and identity audit}}
-\caption{Percent of pairs with target rank 0--10 (expanded vs.\ filtered)}
+\IfFileExists{figures/eda_positive_rank_distribution.png}{\includegraphics[width=0.95\linewidth]{figures/eda_positive_rank_distribution.png}}{\figplaceholder{0.8\linewidth}{4cm}{Positive target rank distribution}}
+\caption{Positive target rank distribution before and after filtering}
 \label{fig:data-audit}
 \end{figure}
 
