@@ -61,60 +61,142 @@ An extracted function not identified as changed enters the negative pool for a g
 \section{Exploratory Data Analysis}
 \label{sec:data-eda}
 
-In assembled deduplicated tasks, the median problem statement has 131 words and the median hint seven; roughly half of hints are shorter than 50 characters. Median patches change two files, contain four diff hunks, and add 20 and delete five lines (Figure~\ref{fig:data-text-patch}). These medians characterize typical records, though individual queries and fixes vary widely in length and complexity. Because training uses issue text while the web application accepts PR titles and descriptions at inference, query wording differs between training and deployment.
+This section examines the saved EDA snapshot at the task, query--function pair, and repository levels. A task can yield several positive functions, each stored as a separate pair with the same query. Training uses issue text, whereas the application accepts PR titles and descriptions. This difference matters when interpreting query statistics and designing evaluation.
 
-\begin{figure}[tbp]
-\centering
-\IfFileExists{figures/eda_text_patch_distributions.png}{\includegraphics[width=0.95\linewidth]{figures/eda_text_patch_distributions.png}}{\figplaceholder{0.8\linewidth}{4cm}{Issue text, hint, and patch size distributions}}
-\caption{Issue text, hint, and patch size distributions across assembled tasks}
-\label{fig:data-text-patch}
-\end{figure}
+\subsection{Corpus Size and Concentration}
+\label{sec:data-eda-funnel}
 
-The function-level search space is much larger than the typical number of labeled targets. In the mined snapshot, the median task has \edaModFnMedian{} modified functions and the 90th percentile has \edaModFnPninety{}; the median negative pool has \edaNegPoolMedian{} functions per pair and its 90th percentile has \edaNegPoolPninety{} (Figure~\ref{fig:data-pools}). A large pool makes ranking useful, though it also creates more opportunities for unrecognized false negatives.
-
-\begin{figure}[tbp]
-\centering
-\IfFileExists{figures/eda_pool_function_breadth.png}{\includegraphics[width=0.48\linewidth]{figures/eda_pool_panel_1.png}\hfill\includegraphics[width=0.48\linewidth]{figures/eda_pool_panel_2.png}\\[2mm]\includegraphics[width=0.48\linewidth]{figures/eda_pool_panel_3.png}}{\figplaceholder{0.8\linewidth}{4cm}{EDA function and negative-pool breadth}}
-\caption{Negative-pool sizes, modified functions per task, and mining outcomes}
-\label{fig:data-pools}
-\end{figure}
-
-Table~\ref{tab:data-funnel} and Figure~\ref{fig:data-funnel} show the EDA pair and task counts. From expansion to filtering, 24.1\% of pairs and 71.1\% of distinct tasks remain, using the respective expanded counts as denominators. Filtering processed 7,654 repositories, of which \edaFilteredRepos{} had filtered pairs. In the separate 7,661-repository distribution universe, \edaZeroPairRepos{} (\edaZeroPairPct{}) had no mined pairs. These denominators are not interchangeable, and an empty output is distinct from an unprocessed repository.
+Table~\ref{tab:data-funnel} and Figure~\ref{fig:data-funnel} show the saved stage counts. Filtering retains 24.1\% of expanded pairs and 71.1\% of distinct expanded tasks. The difference shows why pair counts alone cannot describe the amount of independent query supervision.
 
 \begin{table}[tbp]
 \centering
-\caption{EDA stage counts for query--function pairs and distinct tasks}
+\caption{Saved EDA counts by stage.}
 \label{tab:data-funnel}
 \begin{tabular}{lrr}
 \toprule
 Stage & Pairs & Distinct tasks \\
 \midrule
-Mined & \edaMinedPairs{} & \edaMinedTasks{} \\
-Expanded & \edaExpandedPairs{} & \edaExpandedTasks{} \\
-Filtered & \edaFilteredPairs{} & \edaFilteredTasks{} \\
+Mined & 893,467 & 131,895 \\
+Expanded & 890,725 & 131,887 \\
+Filtered & 214,489 & 93,755 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 \begin{figure}[tbp]
 \centering
-\IfFileExists{figures/eda_funnel_pairs_tasks.png}{\includegraphics[width=0.9\linewidth]{figures/eda_funnel_pairs_tasks.png}}{\figplaceholder{0.8\linewidth}{4cm}{EDA pairs and tasks funnel}}
-\caption{EDA stage counts for query--function pairs and distinct tasks}
+\includegraphics[width=0.9\linewidth]{figures/eda_funnel_pairs_tasks.png}
+\caption{Pair and task counts across mining, expansion, and filtering.}
 \label{fig:data-funnel}
 \end{figure}
 
-The selection rule favors examples already ranked highly by the mining model. In the expanded snapshot, 24.3\% of pairs have positive score rank 0--10, while nearly half fall past rank~100; all filtered pairs satisfy the 0--10 cutoff (Figure~\ref{fig:data-audit}). The default filter also requires at least one negative at rank 3--25, which removes only 2,313 pairs (1.1\%) inside ranks 0--10 and leaves the within-window rank distribution nearly unchanged. The median positive rank shifts from \edaRankBeforeMedian{} to \edaRankAfterMedian{} after selection. Because ties share a rank, the 0--10 cutoff covers eleven rank values rather than a fixed eleven-function cap. This reflects the filtered training distribution, not retrieval performance on unseen tasks.
+Repository contributions are uneven. In the Step 6 feature cache, the 10\% of tasks with the most pairs account for about 69\% of pairs in the saved analysis. Figure~\ref{fig:data-concentration} compares concentration by pairs and by tasks. Capping each repository at 50 or 100 tasks retains approximately 52\% or 70\% of tasks, respectively. These values illustrate the coverage cost of a cap and provide starting points for sampling experiments.
 
-The automated identity check found no positive target in its own negative pool across the \edaMinedPairs{} mined, \edaExpandedPairs{} expanded, and \edaFilteredPairs{} filtered pairs scanned. This verifies exact identity only; it cannot rule out semantically relevant negatives, incomplete patch labels, duplicate tasks across splits, or other forms of leakage. No manual relevance audit has been conducted on this snapshot.
+The cap changes the training distribution as well as its size. A low cap gives small repositories more relative weight, while discarding many tasks from the largest projects. Compare task-first sampling with uncapped sampling before selecting a cap. For evaluation, report both the aggregate score and the mean of per-repository scores so that the effect of large repositories remains visible.
 
 \begin{figure}[tbp]
 \centering
-\IfFileExists{figures/eda_positive_rank_distribution.png}{\includegraphics[width=0.95\linewidth]{figures/eda_positive_rank_distribution.png}}{\figplaceholder{0.8\linewidth}{4cm}{Positive target rank distribution}}
-\caption{Positive target rank distribution before and after filtering}
+\includegraphics[width=0.95\linewidth]{figures/eda_concentration.png}
+\caption{Repository concentration by pair and task counts, and task retention under a per-repository cap.}
+\label{fig:data-concentration}
+\end{figure}
+
+\subsection{Task and Query Characteristics}
+\label{sec:data-eda-queries}
+
+Expanded tasks contain about 6.8 pairs on average, with a long upper tail. Figure~\ref{fig:data-positives} shows that the share of pairs with mining rank 0--10 falls from 67.3\% for single-pair tasks to 7.6\% for tasks with more than 50 pairs. Sampling pairs uniformly gives multi-target tasks more weight. Sampling tasks first, or masking sibling positives in the loss, are options worth testing.
+
+The saved expanded-stage audit reports 762,084 extra exact-query occurrences, measured as rows minus distinct queries within repository-level processing. This count includes repetition introduced when one task yields multiple targets. It does not count duplicated tasks or establish overlap between training and evaluation. Batch construction should preserve task identifiers so that other positives for the same task can be excluded from the negative set.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=0.95\linewidth]{figures/eda_positives_per_task.png}
+\caption{Pairs per task and the share of pairs at mining rank 0--10 by task size. The final histogram bin includes all tasks with at least 20 pairs.}
+\label{fig:data-positives}
+\end{figure}
+
+Assembled problem statements have a median of 131 words. Median patches change two files and contain four hunks. Figure~\ref{fig:data-text-patch} shows the variation around these values. Task creation dates also vary substantially across years (Figure~\ref{fig:data-timeline}). A time-based hold-out can help assess whether results transfer to more recent queries. A separate evaluation on PR titles and descriptions would address the deployment input directly.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=0.9\linewidth]{figures/eda_text_patch_distributions.png}
+\caption{Distributions of issue text, hints, and patch sizes across assembled tasks.}
+\label{fig:data-text-patch}
+\end{figure}
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=0.85\linewidth]{figures/eda_task_timeline.png}
+\caption{Assembled task counts by creation year.}
+\label{fig:data-timeline}
+\end{figure}
+
+\subsection{Search Space and Input Length}
+\label{sec:data-eda-searchspace}
+
+The median mined task has two modified functions and the 90th percentile has ten. The median negative pool contains 1,087 functions per pair, rising to 8,834 at the 90th percentile. Figure~\ref{fig:data-pools} shows the breadth of the pool and the number of modified functions. The candidate pool is much larger than the set of labeled targets, and unchanged functions may still help diagnose a task (Section~\ref{sec:data-training}).
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=0.48\linewidth]{figures/eda_pool_panel_1.png}\hfill
+\includegraphics[width=0.48\linewidth]{figures/eda_pool_panel_2.png}\\[2mm]
+\includegraphics[width=0.48\linewidth]{figures/eda_pool_panel_3.png}
+\caption{Negative-pool sizes, modified functions per task, and mining outcomes.}
+\label{fig:data-pools}
+\end{figure}
+
+Figure~\ref{fig:data-length} compares positive lengths with the median negative length within each pair. The coverage curves estimate tokens as characters divided by four. This approximation is useful for screening length limits, but actual truncation should be measured with the training tokenizer before setting the query and code budgets.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=0.95\linewidth]{figures/eda_length_token.png}
+\caption{Code-length quantiles and estimated coverage by token limit. Negative lengths are per-pair medians; token counts use four characters per token.}
+\label{fig:data-length}
+\end{figure}
+
+\subsection{Filtering and Label Limitations}
+\label{sec:data-eda-filter}
+
+In the expanded snapshot, about 24.3\% of pairs have positive rank 0--10. Step~7 also requires at least one negative at rank 3--25, inclusive. This additional condition explains the difference from the 24.1\% retained after filtering. The median positive rank moves from 95 to 2 by construction. Figure~\ref{fig:data-audit} describes selection by the mining model and does not measure retrieval performance on unseen tasks.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=0.95\linewidth]{figures/eda_positive_rank_distribution.png}
+\caption{Positive target rank distribution before and after filtering.}
 \label{fig:data-audit}
 \end{figure}
 
-Repeated queries complicate evaluation. The EDA records \edaExpandedDupRows{} expanded and \edaFilteredDupRows{} filtered extra exact-query occurrences (computed as rows minus distinct queries within repository-level processing). Because multiple target functions from one task share the same query, these counts reflect multi-target expansion rather than duplicate tasks, pairwise matches, or cross-split leakage alone. The summary also reports \edaLargeHeavyPct{} for filtered instances in large and heavy repository tiers, though that figure is repository-weighted and should not be read as a share of globally distinct tasks.
+Query wording also affects the observed rank distribution. In the Step 6 cache, 18.3\% of pairs whose query names neither target file nor function reach rank 0--10. The corresponding shares are 54.7\% for file mentions and 65.6\% for function mentions (Figure~\ref{fig:data-lexical}). The groups use heuristic string matching, with file matches taking precedence. These associations motivate reporting evaluation by mention group and checking how often a ranker relies on names.
+
+The retained pairs also differ from the dropped pairs in task size and code length (Table~\ref{tab:data-filter-bias}). The comparison matches expanded and filtered records by repository, task, and positive-code hash. It describes the effect of selection on the observed distribution. It cannot establish that the retained labels are more accurate.
+
+\begin{table}[tbp]
+\centering
+\caption{Mean characteristics of matched expanded pairs, grouped by filtering outcome.}
+\label{tab:data-filter-bias}
+\begin{tabular}{lrr}
+\toprule
+Characteristic & Dropped & Retained \\
+\midrule
+Pairs in the task & 530.9 & 41.8 \\
+Positive length (characters) & 1,593 & 2,186 \\
+Query length (characters) & 2,017 & 1,871 \\
+Query names function & 3.8\% & 25.8\% \\
+Query names file path & 5.2\% & 19.6\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=0.95\linewidth]{figures/eda_lexical_shortcut.png}
+\caption{Query target mentions and the share of pairs at mining rank 0--10 in each group.}
+\label{fig:data-lexical}
+\end{figure}
+
+Exact identity checks found no positive identifier in its own negative pool in the saved scan. This does not rule out relevant unchanged functions or incomplete patch labels. Repeated queries can also arise from multiple positives for the same task. Grouping splits by repository and checking shared query or code hashes across repositories can reduce overlap. Report results on a held-out set with task-level grouping and inspect excluded examples before using them as additional supervision.
+
+The filtered set represents the subset preferred by the mining model. Evaluation on expanded pairs, with results separated by task size and target-mention group, would expose performance on examples excluded by the cutoff. Before adding lower-ranked pairs to training, review a sample for label quality. Section~\ref{sec:data-training} illustrates why an unchanged function can still be useful to a developer.
 
 \section{Training Examples and Hard Negatives}
 \label{sec:data-training}
