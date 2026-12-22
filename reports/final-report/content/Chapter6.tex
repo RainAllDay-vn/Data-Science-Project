@@ -1,10 +1,79 @@
 \chapter{System Demonstration}
+\label{ch:demo}
 
-\section{Demo Scenario}
-\guide{Select a held-out issue and identify the base commit. Explain what a developer would know before seeing the patch.}
+Code Locator is a web app for finding which Python functions in a repository are most relevant to a GitHub pull request (PR). Paste a PR URL, inspect the candidate scope, and review the ranked functions and source code directly in the browser.
 
-\section{Searching for Relevant Functions}
-\guide{Show the issue text and ranked candidates. Walk through one prediction using its path, function name and source excerpt.}
+\section{Start a Search}
+\label{sec:demo-start}
 
-\section{Checking Predictions Against the Fix}
-\guide{Reveal the historical changes, mark hits and misses, and compare the rankings for a successful and a difficult query.}
+Paste a public GitHub PR URL into the search bar and click \textbf{Find likely functions}, or pick one of the built-in example chips (\texttt{SMALL}, \texttt{MEDIUM}, \texttt{LARGE}). Figure~\ref{fig:demo-empty} shows the landing screen with the PR input field highlighted.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.92\textwidth]{figures/demo_empty_state.png}
+    \caption{Landing screen with the PR input field highlighted}
+    \label{fig:demo-empty}
+\end{figure}
+
+Before running, adjust two optional controls:
+\begin{itemize}
+    \item \textbf{Top}: choose how many ranked functions to return (\texttt{10}, \texttt{25}, or \texttt{50}).
+    \item \textbf{Show model input}: include the exact function text sent to the ranker inside each expanded row.
+\end{itemize}
+Recent searches appear as chips below the bar for quick re-runs. Once submitted, the summary header confirms the repository, PR title, base branch, base commit SHA, and active model checkpoint (Figure~\ref{fig:demo-input}).
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.92\textwidth]{figures/demo_input_summary.png}
+    \caption{PR input bar and summary header for \texttt{pallets/click\#2930}}
+    \label{fig:demo-input}
+\end{figure}
+
+\section{Check Scope and Cache Status}
+\label{sec:demo-scope}
+
+Before reading predictions, check the four scope counters below the PR description (Figure~\ref{fig:demo-scope}):
+\begin{itemize}
+    \item \textbf{Functions ranked} and \textbf{Python files}: the searchable pool extracted from the base commit.
+    \item \textbf{Test files left out} and \textbf{Skipped files}: files excluded by default rules (test files, async functions, or oversized/unparseable files). Click \textbf{Skipped \& excluded breakdown} for exact counts.
+\end{itemize}
+Below the counters, \textbf{Pipeline Breakdown} shows timings for each stage and flags whether the repository snapshot and embeddings came from cache. The first run for a repository computes and caches embeddings; repeat runs reuse them in milliseconds. Use the \textbf{Cache} button in the top bar to inspect disk usage or clear stored entries.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.92\textwidth]{figures/demo_summary_groundtruth.png}
+    \caption{Candidate scope counters and pipeline breakdown}
+    \label{fig:demo-scope}
+\end{figure}
+
+\section{Read Rankings and Inspect Code}
+\label{sec:demo-ranking}
+
+Results are ordered by cosine similarity between the PR text and each function. Each row shows its rank, \texttt{Class.function} name, file path, line range, and a relative score bar (Figure~\ref{fig:demo-ranking}). Treat scores as relative ordering within the current PR rather than probabilities.
+
+Use the row controls to triage candidates quickly:
+\begin{itemize}
+    \item \textbf{Filter}: narrow the displayed list by function name, class, or file path.
+    \item \textbf{Code}: expand syntax-highlighted source with line numbers inline (and the exact model input tab if requested).
+    \item \textbf{Copy / Open}: copy the location or jump straight to the matching lines on GitHub at the base commit.
+\end{itemize}
+For merged PRs, functions whose old-side lines were edited in the PR carry an \textbf{ACTUAL EDIT} badge so you can compare predictions against the real fix.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.92\textwidth]{figures/demo_ranking_code.png}
+    \caption{Ranked candidates and expanded source viewer for \texttt{pallets/click\#2930}}
+    \label{fig:demo-ranking}
+\end{figure}
+
+\section{Inspect the Model Input}
+\label{sec:demo-input}
+
+Click \textbf{Inspect model input} in the PR header when a ranking looks unexpected (Figure~\ref{fig:demo-model-input}). The panel reveals the exact prompt passed to the encoder: the search prefix followed by the PR title and body. Long PR checklists, template comments, or vague descriptions can dilute retrieval quality and are easy to spot here.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.92\textwidth]{figures/demo_model_input.png}
+    \caption{Model input inspector showing the query prefix and PR text}
+    \label{fig:demo-model-input}
+\end{figure}

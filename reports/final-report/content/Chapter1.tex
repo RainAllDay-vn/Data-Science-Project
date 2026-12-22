@@ -1,10 +1,36 @@
 \chapter{Introduction and Problem Definition}
+\label{ch:introduction}
 
 \section{From a Bug Report to a Code Change}
-\guide{Introduce a real issue and the difficulty of locating its cause across files. Show the issue text before revealing the fix.}
+\label{sec:intro-motivation}
+
+A developer investigating a bug must connect a report of observable behavior to the code that produced it. The report may contain an exception, an unexpected value, or a short reproduction, while the implementation distributes responsibilities across files, classes, and functions. Searching a repository can narrow the possibilities, but the words used to describe a symptom need not match the names used in the implementation. This report studies function-level issue localization: ranking existing Python functions that merit inspection for a reported issue. The intended result is a navigable starting point for investigation; not a diagnosis or a proposed patch.
+
+For example, in \texttt{makinacorpus/easydict}, Issue \#46 reports that \texttt{pop(k, d)} raises an \texttt{AttributeError} when a key is missing even when a default value is provided (Figure~\ref{fig:easydict-issue-46}). Given that issue description and the repository snapshot prior to pull request \#47, the localization task is to surface \texttt{EasyDict.pop} in \texttt{easydict/\_\_init\_\_.py}---the method later updated to fix the bug---near the top of the ranked list of candidate functions.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.88\textwidth]{easydict-issue-46.png}
+    \caption{Illustrative bug report from \texttt{makinacorpus/easydict}}
+    \label{fig:easydict-issue-46}
+\end{figure}
+
+Because the issue description exists when a developer starts searching, it serves as the input; the resolving patch only exists afterward, so it is used solely as ground-truth labels for training and evaluation. However, edited functions are only an approximation of relevance: a patch may include incidental edits, omit related functions worth checking, or change code outside any existing function. Evaluating against patch-derived labels therefore measures how well a ranker recovers the functions modified in the historical fix, not every location a developer might usefully inspect.
 
 \section{Task and Objectives}
-\guide{Define the input as an issue and a repository snapshot before the fix. Specify the ranked output, including file paths and function names.}
+\label{sec:intro-task}
+
+The task takes an issue description and a pre-fix repository snapshot as input and returns a ranked list of existing functions from that snapshot, each identified by its name and file path. Ranking is performed over the functions available in the repository; the model does not generate or apply code changes.
+
+The project assembles supervision by linking issue reports with resolving pull requests, reconstructing base revisions, and mapping production patch changes to existing functions. Candidate functions from the same repository provide alternatives against which a labeled function can be ranked. The planned learning approach uses issue--function examples and mined negatives to train a dual encoder, which represents text and code for similarity-based retrieval. This design permits candidates to be represented separately from the query, while the value of training and negative selection must be established by comparison on held-out data rather than assumed from the pipeline.
+
+Separately, the accompanying web application accepts a public GitHub pull request URL, extracts its title and description, and returns the top ten ranked functions from the PR's base commit. Because pull request descriptions can differ from original issue reports and may reflect knowledge of the fix, the demo illustrates the workflow rather than serving as a direct evaluation of issue-text localization.
 
 \section{Research Questions}
-\guide{How often does a relevant function appear near the top? How do issue completeness, patch labels and filtering affect retrieval?}
+\label{sec:intro-questions}
+
+First, this study examines how often patch-labeled functions are retrieved near the top of the ranked list and how a fine-tuned dual encoder compares against lexical and unfine-tuned encoder baselines. Through this comparison, we aim to determine whether task-specific training improves early ranking performance over simpler retrieval approaches and whether relevant targets appear close enough to the top to support practical debugging. To answer it, all methods are evaluated over a common candidate set and held-out split using mean reciprocal rank (MRR), recall at selected cutoffs, and coverage of labeled functions in multi-function fixes.
+
+Moreover, retrieval performance is investigated across different levels of issue completeness as well as varying breadth and reliability of patch-derived function labels. This analysis is intended to clarify where the ranker struggles---whether failures stem from sparse or ambiguous issue descriptions, patches spanning multiple functions, or noisy targets introduced by automated extraction rules. It is addressed by grouping held-out results according to issue characteristics and patch breadth, complemented by a manual audit of sampled labels to separate model errors from annotation artifacts.
+
+Finally, the effects of rank-based filtering and negative selection on retrieval effectiveness are studied using a fixed held-out set. Because filtering alters both the difficulty and composition of the training data, comparing variants on different test populations can obscure whether observed differences reflect genuine generalization gains. This question is answered through controlled experiments that hold the evaluation candidates and repository-separated split constant while varying only the filtering configuration and negative-selection strategy, accompanied by checks for cross-split leakage.

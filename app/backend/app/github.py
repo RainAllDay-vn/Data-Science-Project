@@ -101,14 +101,32 @@ def get_pull_request(owner: str, repo: str, number: int) -> PullRequest:
     )
 
 
-def download_snapshot(owner: str, repo: str, sha: str, dest: Path) -> Path:
+def download_snapshot(
+    owner: str,
+    repo: str,
+    sha: str,
+    dest: Path,
+    on_progress: "Optional[callable]" = None,  # noqa: F821 — kept loose for typing
+) -> Path:
     """Download the repository at commit `sha` and unpack it into `dest`.
 
     Uses GitHub's tarball download, which contains only that one version of the
     code (no git history), so it is much smaller and faster than a full clone.
+
+    ``on_progress`` is an optional callable invoked once with
+    ``("download_repo", "running", "...")`` before the download and once with
+    ``status="done"`` after — purely for SSE progress reporting.
     """
+    from typing import Optional  # local import keeps module surface minimal
+
+    progress_cb = on_progress
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
+    if progress_cb is not None:
+        progress_cb(
+            "download_repo", "running", f"Downloading {owner}/{repo} @ {sha[:7]}",
+            percent=None, detail=None,
+        )
     try:
         resp = requests.get(
             f"{API}/repos/{owner}/{repo}/tarball/{sha}",
@@ -141,4 +159,45 @@ def download_snapshot(owner: str, repo: str, sha: str, dest: Path) -> Path:
         if dest.exists():
             shutil.rmtree(dest)
         shutil.move(str(source), str(dest))
+    if progress_cb is not None:
+        progress_cb(
+            "download_repo", "done",
+            f"Downloaded {owner}/{repo} @ {sha[:7]}",
+            percent=None, detail=None,
+        )
     return dest
+
+
+def _has_next_link(link_header: str) -> bool:
+    """Return True when GitHub's Link header advertises a next page."""
+    if not link_header:
+        return False
+    return 'rel="next"' in link_header
+
+
+def get_pull_request_files(
+    owner: str, repo: str, number: int, max_pages: int = 3
+) -> list[dict]:
+    """List every file changed by a pull request, paginated.
+
+    `per_page=100` keeps the request count low, and `max_pages` caps the total
+    so very large PRs do not exhaust the rate limit just for diagnostics.
+    """
+    files: list[dict] = []
+    page = 1
+    while page <= max_pages:
+        try:
+            resp = requests.get(
+                f"{API}/repos/{owner}/{repo}/pulls/{number}/files",
+                headers=_headers(),
+                timeout=30,
+                params={"per_page": 100, "page": page},
+            )
+        except requests.RequestException as exc:
+            raise GitHubError(f"Could not reach GitHub: {exc}") from exc
+        _raise_for_status(resp, f"Pull request {owner}/{repo}#{number} files")
+        files.extend(resp.json() or [])
+        if not _has_next_link(resp.headers.get("Link", "")):
+            break
+        page += 1
+    return files

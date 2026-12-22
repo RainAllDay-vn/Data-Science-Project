@@ -90,7 +90,25 @@ def test_extract_functions_follows_pipeline_rules(tmp_path: Path):
     assert by_id["requests/setup.py/setup_helper"]["file"] == "setup.py"
     name = by_id["requests/sessions.py/Session/name"]
     assert (name["start_line"], name["class_name"]) == (18, "Session")  # the setter wins, like in step 5
-    assert stats == {"python_files": 4, "skipped_files": 1, "test_files_excluded": 1, "function_count": 6}
+    # Existing fields plus the new P1 #4 diagnostics. The candidate list and
+    # the existing counters must remain unchanged.
+    assert stats == {
+        "python_files": 4,
+        "skipped_files": 1,
+        "test_files_excluded": 1,
+        "function_count": 6,
+        "skipped_too_big": 0,
+        "skipped_invalid_python": 1,
+        "skipped_other": 0,
+        "async_functions_skipped": 1,
+        "classes_seen": 2,
+        "skipped_files_sample": [
+            {"file": "tests/test_x.py", "reason": "test",
+             "detail": "test files are not candidates (matches training rules)"},
+            {"file": "requests/old.py", "reason": "invalid_python",
+             "detail": "file could not be parsed as valid Python"},
+        ],
+    }
 
 
 def test_pytest_repos_keep_test_folders(tmp_path: Path):
@@ -153,7 +171,7 @@ def test_api_returns_ranked_top_functions(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(main, "_load_or_build_functions", lambda *a: (
         functions, {"python_files": 1, "skipped_files": 0, "test_files_excluded": 0, "function_count": 60}, False))
     # Function i points further away from the query the further it is from f7
-    monkeypatch.setattr(ranker, "embed_functions", lambda texts: np.array(
+    monkeypatch.setattr(ranker, "embed_functions", lambda texts, on_progress=None: np.array(
         [[1.0 / (1 + abs(int(t[1:]) - 7))] for t in texts]))
     monkeypatch.setattr(ranker, "embed_query", lambda title, body: np.array([1.0]))
 
@@ -163,6 +181,7 @@ def test_api_returns_ranked_top_functions(tmp_path: Path, monkeypatch):
     assert len(data["functions"]) == main.TOP_K
     first = data["functions"][0]
     assert (first["id"], first["rank"], first["score"]) == ("pkg/m.py/f7", 1, 1.0)
-    assert "model_text" not in first
+    # include_model_text defaults to False, so the field is present-but-null.
+    assert first["model_text"] is None
     assert data["model"] == ranker.MODEL_NAME
     assert list((tmp_path / "o__r").glob("*.npy"))  # embeddings were cached

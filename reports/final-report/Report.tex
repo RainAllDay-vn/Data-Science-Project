@@ -18,7 +18,7 @@
 
 % Change to \outlinefalse to hide all writing prompts.
 \newif\ifoutline
-\outlinetrue
+\outlinefalse
 \ifoutline
     \titleformat{\chapter}[display]{\normalfont\huge\bfseries}{\Large\chaptername~\thechapter}{8pt}{}
     \titlespacing*{\chapter}{0pt}{0pt}{16pt}
@@ -26,9 +26,12 @@
 \fi
 \newcommand{\guide}[1]{\ifoutline\par{\small\itshape\color{headingblue}#1\par}\fi}
 \input{includes/custom-commands}
+\input{includes/metrics}
+\graphicspath{{figures/}{images/}}
 \input{includes/metadata}
 
 \hypersetup{hidelinks}
+\setlength{\emergencystretch}{3em}
 \setlength{\headheight}{20pt}
 \addtolength{\topmargin}{-8pt}
 
@@ -44,6 +47,8 @@
 \setlength{\parskip}{0pt}
 \small
 \tableofcontents
+\listoffigures
+\listoftables
 \endgroup
 
 \input{content/Preface}
@@ -62,13 +67,4 @@
 \input{content/Chapter7}
 \input{content/Chapter8}
 
-% Keep the bibliography numbered like the reference report.
-\renewcommand{\bibname}{References}
-\patchcmd{\thebibliography}{\chapter*}{\chapter}{}{\errmessage{Cannot number bibliography}}
-\bibliographystyle{plain}
-\bibliography{Refs/references}
-
 \end{document}
-
-
-

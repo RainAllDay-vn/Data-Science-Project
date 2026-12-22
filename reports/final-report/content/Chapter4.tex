@@ -1,16 +1,129 @@
 \chapter{System Implementation}
+\label{ch:system}
 
 \section{System Architecture}
-\guide{Draw the path from collection to ranked results. Separate offline dataset construction from the steps needed for a new query.}
+\label{sec:system-architecture}
+
+The implementation separates offline dataset construction from online function retrieval (Figure~\ref{fig:system-architecture}). The offline pipeline runs in seven steps: Step~1 collects top PyPI packages; Step~2 resolves valid GitHub repository URLs; Step~3 fetches pull requests and linked issues; Step~4 assembles the task dataset; Step~5 extracts query--function pairs from base-commit snapshots; Step~6 scores candidates and mines hard negatives; and Step~7 retains pairs and negatives under rank rules.
+
+\begin{figure}[htbp]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners, align=center, minimum height=1.3cm, text width=2.65cm, font=\small},
+  flow/.style={-{Stealth[length=2mm]}, thick}]
+  \node[anchor=west,font=\bfseries] at (-1.35,1.15) {Offline Data Pipeline (7 Steps)};
+  \node[box] (s1) at (0,0) {Step 1\\top PyPI packages};
+  \node[box] (s2) at (3.35,0) {Step 2\\resolve GitHub URLs};
+  \node[box] (s3) at (6.7,0) {Step 3\\fetch PRs \& issues};
+  \node[box] (s4) at (10.05,0) {Step 4\\assemble dataset};
+  \node[box] (s5) at (10.05,-1.95) {Step 5\\extract pairs};
+  \node[box] (s6) at (6.7,-1.95) {Step 6\\mine negatives};
+  \node[box] (s7) at (3.35,-1.95) {Step 7\\filter ranks};
+  \draw[flow] (s1) -- (s2);
+  \draw[flow] (s2) -- (s3);
+  \draw[flow] (s3) -- (s4);
+  \draw[flow] (s4) -- (s5);
+  \draw[flow] (s5) -- (s6);
+  \draw[flow] (s6) -- (s7);
+  \node[anchor=west,font=\bfseries] at (-1.35,-3.35) {Online Demo Application};
+  \node[box] (url) at (0,-4.55) {User\\PR URL};
+  \node[box] (api) at (3.35,-4.55) {Backend\\API};
+  \node[box] (snapshot) at (6.7,-4.55) {GitHub base\\commit snapshot};
+  \node[box] (ui) at (0,-6.45) {Frontend UI\\ranked results};
+  \node[box] (rank) at (3.35,-6.45) {Bi-encoder\\ranking};
+  \node[box] (extract) at (6.7,-6.45) {Function\\extraction};
+  \draw[flow] (url) -- (api);
+  \draw[flow] (api) -- (snapshot);
+  \draw[flow] (snapshot) -- (extract);
+  \draw[flow] (extract) -- (rank);
+  \draw[flow] (rank) -- (ui);
+\end{tikzpicture}%
+}
+\caption{Offline dataset construction and online localization architecture}
+\label{fig:system-architecture}
+\end{figure}
+
+The online application accepts a GitHub pull request (PR), retrieves its title, description, and GitHub-reported base SHA, and obtains a repository snapshot at that SHA. Its parser calls the same structure and candidate-selection helpers as Step~5; its ranker calls the Step~6 retriever implementation. The backend embeds the PR text and candidate functions separately, compares their normalized vectors, and returns ranked functions to the React interface. Reusing these helpers aligns extraction rules and representation format; it does not imply that an online PR and an offline issue contain identical query text.
 
 \section{Source Code Organization}
-\guide{Map \texttt{src/collect}, \texttt{src/conversion} and \texttt{src/process} to their responsibilities. Credit external libraries and reused code.}
+\label{sec:system-organization}
+
+Table~\ref{tab:system-organization} maps the relevant directories to their implementation roles. The division allows the application to reuse processing code while keeping collection, model inference, interface, and reporting concerns identifiable. Python's AST parser supplies source structure; the backend uses FastAPI and Pydantic for its HTTP contract, while the frontend uses React and Vite. The model implementation also relies on external model and embedding libraries; the checked dependency specifications are not a verified environment lock.
+
+\begin{table}[htbp]
+\centering
+\caption{Repository components used in the system.}
+\label{tab:system-organization}
+\small
+\begin{tabular}{p{0.31\textwidth}p{0.61\textwidth}}
+\toprule
+Path & Responsibility \\
+\midrule
+\texttt{src/collect/} & PyPI and GitHub collection, task generation, and dataset assembly. \\
+\texttt{src/process/} & Candidate extraction, mining, filtering, optional rerank-data generation, and shared helpers. \\
+\texttt{app/backend/} & GitHub access, extraction adapter, ranking, API models, caching, and diagnostics. \\
+\texttt{app/frontend/} & React form, progress and result display, and API client. \\
+\texttt{notebooks/} & Notebook synchronization and analysis artifacts. \\
+\texttt{reports/} & Report sources, evidence, and example stage records. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Within the backend, \texttt{github.py} validates PR URLs and obtains metadata and snapshots; \texttt{parser.py} adapts shared extraction helpers into display records; \texttt{ranker.py} loads the retriever and computes similarities. \texttt{main.py} coordinates the request, cache, and response, and \texttt{models.py} specifies the exchanged fields. The frontend's \texttt{src/utils/api.js} submits the request; \texttt{App.jsx} and its components manage progress, errors, PR details, and ranked functions. The notebook tools provide a separate route for inspecting analysis outputs rather than serving requests.
 
 \section{Pipeline Execution}
-\guide{List the commands, dependencies and settings for a reproducible run. Explain how failed downloads and interrupted jobs are handled.}
+\label{sec:system-execution}
+
+Collection starts with \path{src/collect/step1_get_top_pypi.py}, whose options include \texttt{--max-repos} and an output path. Step~2 resolves valid repository URLs, and Step~3 fetches PRs and assembles tasks using a GitHub token supplied through its argument or environment. The Step~3 loader calls \texttt{json.load}, so its repository list must be a JSON value in the expected structure even if a default filename ends in \texttt{.jsonl}. Step~4 provides a separate dataset assembly script; its execution is not required to interpret the Step~5 task-directory input. Paths, repository coverage, tokens, and the input snapshot must be recorded for a reproducible collection.
+
+From the repository root, a representative local sequence, after preparing the task files and tier file, is:
+\begin{quote}\small
+\texttt{python src/process/step5\_get\_train\_by\_repo.py --tier small}\\
+\texttt{python src/process/step6\_repo\_negative\_mining.py}\\
+\texttt{python src/process/step7\_filter\_dataset.py}
+\end{quote}
+Step~5 defaults to \texttt{data/tasks}, the tier file \texttt{data/repo\_tiers.json}, and a Parquet output directory. Its options select tiers, worker count, limits, output paths, overwrite behavior, and optional Drive upload. The command shown selects only the small tier; completing other tiers requires appropriate runs and inputs. Step~6 accepts a Parquet file or directory, or legacy JSONL, and exposes model, batch size, sequence length, negative count, and output settings. Its current default model is \path{cornstack/CodeRankEmbed}, with batch size 28, maximum sequence length 1024, and 50 mined negatives. The saved examples identify a historical miner as CodeBERT, so these current defaults do not establish the checkpoint used to create those examples.
+
+Step~7 reads mined Parquet or legacy JSONL and defaults to positive ranks 0--10 inclusive and negative ranks 3--25 inclusive, retaining a row only when at least one eligible negative remains. A rank is a score rank, and equal scores can share it. These are selection rules, not evidence of retrieval improvement. Optional Step~8 accepts a local JSONL input via \texttt{--data\_path} and constructs reranking examples subject to the tied-rank failure and nominal input-index split described in Section~\ref{sec:methods-finetuning}; a filtered Parquet output must first be converted or otherwise supplied in the expected input form. The orchestrator \texttt{pipeline\_runner.py} also offers staged and streaming modes, with configurable staging and cloud synchronization.
+
+For interrupted processing, Steps~6 and 7 skip existing nonempty Parquet outputs unless overwrite is requested; Step~6 retries a Parquet file after a CUDA out-of-memory error with a reduced batch size. Step~3's interrupt message instructs the operator to rerun it, though full recovery across every failure mode has not been exhaustively verified.
+
+The demo runs separately: install the backend requirements and start \path{uvicorn app.main:app --reload} from \texttt{app/backend/}; install frontend packages and run \path{npm run dev} from \texttt{app/frontend/}. The optional \texttt{GITHUB\_TOKEN} configures GitHub access, and \texttt{RANKER\_MODEL} selects the inference checkpoint. The first model load and an uncached repository require additional work; cached function records are keyed by repository and SHA, and embeddings additionally depend on the model. Cache reuse is an implementation feature, not a measured latency guarantee.
 
 \section{Shared Data and File Formats}
-\guide{Show how repository, commit and function identifiers connect the task records, extracted code and mined candidates.}
+\label{sec:system-formats}
+
+The task identifier connects an issue-derived query and a PR fix, while a function identifier identifies a candidate in a particular repository snapshot. Table~\ref{tab:system-schema} follows the saved \texttt{makinacorpus/easydict} example through the transformations and contrasts it with the online contract. The example records are readable JSON arrays exported for inspection; processing also supports Parquet and, in relevant modes, JSONL. A row is a query--function pair, so one task may yield several rows.
+
+\begin{table}[htbp]
+\centering
+\caption{Selected fields in the saved example and application contract.}
+\label{tab:system-schema}
+\small
+\begin{tabular}{p{0.19\textwidth}p{0.38\textwidth}p{0.35\textwidth}}
+\toprule
+Stage & Fields & Meaning or example \\
+\midrule
+Task input & \texttt{repo}, \texttt{instance\_id}, \texttt{base\_commit}, \texttt{patch}, \texttt{problem\_statement} & Repository, task key, snapshot, fix, and issue text. \\
+Step 5 & \texttt{query}, \texttt{positive\_id}, \texttt{positive\_code}, \texttt{negative\_ids}, \texttt{negative\_codes} & Positive and candidate negative function texts and IDs. \\
+Step 6 & \texttt{positive\_code\_score}, \texttt{positive\_code\_rank}, \texttt{negative\_code\_scores}, \texttt{negative\_code\_rank} & Scores and ranks alongside retained candidate arrays. \\
+Step 7 & Same mined fields, filtered arrays & Positive rank and eligible negative ranks determine retention. \\
+API request & \texttt{pr\_url}, \texttt{top\_k}, \texttt{include\_model\_text}, \texttt{include\_ground\_truth}, \texttt{request\_id} & PR input and optional result and progress controls. \\
+API response & \texttt{pull\_request}, \texttt{functions}, \texttt{stats}, \texttt{cache}, \texttt{timings\_ms} & PR metadata, ranked records, diagnostics, and timing data. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+In the example, \texttt{instance\_id} is \texttt{makinacorpus\_\_easydict-47}, and the positive function ID is \texttt{easydict/\_\_init\_\_.py/EasyDict/pop}. The stored base commit associates that path with a code version; a path alone does not identify the version. Step~5's code text begins with its function ID. In this sample, Step~6 changes the negative IDs to generated identifiers such as \texttt{doc\_1}; their corresponding code text carries the function path, and the negative arrays remain aligned. Step~7 keeps the sample's positive at rank 0 and the negative at rank 3. The saved scores belong to that historical artifact and are not assumed to use the current model's scale.
+
+The API's \texttt{pull\_request.base\_sha} similarly identifies the snapshot, while each returned function provides \texttt{id}, \texttt{file}, \texttt{name}, \texttt{class\_name}, line bounds, \texttt{code}, \texttt{source\_url}, \texttt{rank}, and \texttt{score}. API ranks start at 1, unlike the zero-based offline score ranks. Optional model text and ground-truth annotations are represented separately. The response also exposes model and query metadata, score distribution, pipeline steps, and an optional ground-truth result; these diagnostics do not turn a predicted rank into a verified fix.
 
 \section{Inputs and Outputs}
-\guide{Pair one sample input with its ranked output. Include the path, qualified function name, score and rank.}
+\label{sec:system-inputs-outputs}
+
+An example input is the PR URL \url{https://github.com/makinacorpus/easydict/pull/47}, sent as \texttt{pr\_url} in a JSON POST to \texttt{/api/functions}. The URL parser requires the GitHub \texttt{/owner/repo/pull/number} form. The backend fetches the PR's title and body for the query and its \texttt{base.sha} for the snapshot; it does not accept an issue URL as the input. The offline example's issue-derived \texttt{problem\_statement} and the online PR title and description can differ, creating a query-distribution mismatch that should be considered when interpreting results.
+
+Eligibility is determined before ranking. The shared parser examines Python files using the AST and skips files over 1 MiB or files that cannot be parsed. Normally a path containing \texttt{test}, case-insensitively, is excluded; for repositories owned by \texttt{pytest-dev}, the exception permits such directory names but still excludes filenames containing \texttt{test}. The extractor records synchronous \texttt{FunctionDef} nodes and class methods, so asynchronous definitions are not candidates. Candidate IDs are dictionary keys; if IDs collide, the last encountered definition is retained. Root-level file IDs acquire the repository's top-folder prefix. These rules limit the searchable universe and may omit a relevant function before the model is applied.
+
+The ranker prefixes the PR title and body with its query instruction, embeds that text and each candidate's model text, and sorts the dot products of normalized embeddings in descending order. The default request returns up to 10 functions; \texttt{top\_k} can request 1--50. Each result links to the base-SHA source lines and includes its rank and similarity score. The frontend displays the PR and the ranked list with loading and error states, and can show pipeline and score diagnostics. The GitHub download path rejects archives over 500 MiB; the README describes the demo as intended for public repositories.
