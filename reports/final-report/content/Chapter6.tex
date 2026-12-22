@@ -1,10 +1,63 @@
 \chapter{System Demonstration}
+\label{ch:demo}
 
 \section{Demo Scenario}
-\guide{Select a held-out issue and identify the base commit. Explain what a developer would know before seeing the patch.}
+\label{sec:demo-scenario}
+
+The demonstration considers a developer looking for existing Python functions that may need attention in response to a pull request (PR). The implemented application accepts a GitHub PR URL, fetches its metadata, and retrieves a repository snapshot at the PR's reported base commit. It then ranks functions extracted from that snapshot against the PR text. This is a retrospective localization setting: although the snapshot precedes the PR's changes, the PR description itself may contain information written or revised after the fix. It should therefore not be assumed to reproduce what a developer knew before implementing the patch.
+
+A suitable evaluation case must be selected and documented before results are reported. The proposed case is \placeholder{verified held-out PR URL}, in repository \placeholder{repository}, with base commit \placeholder{full base commit SHA}; the selection and held-out rationale are \placeholder{evidence of split membership and case selection rationale}. Verification must establish the relationship to the actual training and evaluation data, rather than infer independence from the repository name alone. The app README also offers \url{https://github.com/makinacorpus/easydict/pull/47} as an illustrative UI example. That example is not verified as held out and is not presented here as an evaluation result.
+
+The query is the PR title and description, not an issue URL or a linked issue's text. The backend joins title and body with a newline, strips the resulting text, and prepends \texttt{Represent this query for searching relevant code: }. This matters when interpreting a demonstration because the training query is described as issue text, whereas application inference uses PR text. The PR summary offers an \emph{Inspect model input} control; the response's query field and prefix should be checked together to verify the exact input. The current display can show the prefix separately as well as within the returned query text, so a repeated visual prefix should not be mistaken for a repeated model input.
 
 \section{Searching for Relevant Functions}
-\guide{Show the issue text and ranked candidates. Walk through one prediction using its path, function name and source excerpt.}
+\label{sec:demo-search}
+
+The user enters a public GitHub PR URL and selects \emph{Find likely functions}; the form also provides example and recent-search shortcuts. A Top selector offers 10, 25, or 50 results, with 10 initially selected, and \emph{Show model input} requests the function text supplied to the model. The frontend sends the URL and options to \texttt{POST /api/functions}. The backend fetches the PR, downloads or reuses the base snapshot's extracted functions, and computes or reuses their embeddings. Function embeddings are cached by repository, base commit, and model; a cached run and a cold run should be distinguished when reporting latency.
+
+During a request, the page displays an analysis checklist with stage messages, progress where available, elapsed time, and a cancel control. Live progress uses a separate event stream; if that stream fails, the ranking request can still finish. Errors are displayed instead of a fabricated result. Once complete, the PR summary identifies the repository and PR, title, base branch and abbreviated base SHA, model information, and counts of functions, Python files, excluded tests, and skipped files. An expandable breakdown provides further exclusion counts. These elements make it possible to check the snapshot and candidate pool before interpreting a ranking.
+
+\begin{figure}[htbp]
+    \centering
+    \figplaceholder{0.92\textwidth}{6.0cm}{Future screenshot: PR input and candidate summary, including the base commit and candidate counts.}
+    \caption{Planned view of PR input and candidate summary}
+    \label{fig:demo-input}
+\end{figure}
+
+The ranker embeds the prefixed query and each candidate's model text, then orders candidates by the dot product of normalized embeddings, equivalent to cosine similarity. Its default configured checkpoint is \texttt{donggcao18/swerankembed-small-neg8}, but an environment setting can change it; the actual checkpoint and revision must be recorded for each run. The ranked list shows a one-based rank, function and optional class name, file path, line range, and similarity score. Scores indicate relative similarity for this query, not a calibrated probability that a function requires editing. A score-distribution panel summarizes the candidate scores when available.
+
+The list can be filtered by name, class, or file; changing Top sends another request. Opening \emph{Code} displays the candidate's source with line numbers, while a GitHub link opens the corresponding lines at the base SHA. When model text was requested, the expanded row also offers an \emph{Exact model input} tab. Inspecting both the path and source helps the reader understand a prediction, but a plausible snippet alone does not establish that the function was changed or that the model localized the fix correctly. Figure~\ref{fig:demo-ranking} reserves space for a future recorded example.
+
+\begin{figure}[htbp]
+    \centering
+    \figplaceholder{0.92\textwidth}{6.0cm}{Future screenshot: ranked functions with similarity scores and an expanded source-code viewer.}
+    \caption{Planned view of ranked list and source inspection}
+    \label{fig:demo-ranking}
+\end{figure}
 
 \section{Checking Predictions Against the Fix}
-\guide{Reveal the historical changes, mark hits and misses, and compare the rankings for a successful and a difficult query.}
+\label{sec:demo-verification}
+
+A meaningful comparison records the ranking before inspecting the merged fix, then checks the historical diff against existing functions in the same base snapshot. The current UI does not enforce this order: its request leaves ground truth enabled by default, and the returned page can immediately show actual-edit badges and a ground-truth card. For a blinded first inspection, request \texttt{/api/functions} with \texttt{include\_ground\_truth} set to false, save the ranking, and only then inspect the diff or run the ground-truth-enabled request. The PR title and description must also be reviewed for fix-revealing text; disabling ground truth does not remove such leakage.
+
+The backend's optional comparison maps old-side changed lines to the narrowest enclosing base-snapshot candidate; insertion-only hunks use old-side anchors. It reports matched functions and their ranks, plus hit indicators at selected cutoffs when available. The UI incorrectly labels unmatched files as ``Not found in the top $n$'', where $n$ is the length of \texttt{matched\_functions} (\texttt{0} when empty), not the requested top-$K$ cutoff. These are files for which no old-side hunk maps to a candidate function, not proven top-$K$ misses. Correct the UI label before using screenshots as evidence. This automated mapping is an aid to review, not a complete semantic account of the fix. Manually verify each matched function against the merged diff, record unmatched or missing patches, and distinguish a missed candidate from a change that cannot be represented by the candidate pool. A new function or file has no existing base function to rank; changes outside functions likewise require separate treatment.
+
+Candidate construction excludes test files and asynchronous functions, and duplicate function IDs retain the last occurrence. Oversized or invalid files can also be skipped. Consequently, a function absent for these reasons should be marked out of scope rather than counted as an ordinary ranking failure. Renames, insertion anchors, incomplete patches, and overlapping functions warrant manual inspection. Ground truth may be unavailable, including for an unmerged PR or a failed fetch; absence of a match in such a case is not evidence of failure.
+
+Table~\ref{tab:demo-cases} is a structured record for three future cases, not a report of observed outcomes. For each, capture the exact model and checkpoint revision, hardware and cache state alongside elapsed latency, predicted ranks and IDs, and the independently checked diff. The intended labels describe how the eventual cases will be interpreted: a successful case places verified modified functions high, a partial or ambiguous case has mixed or uncertain coverage, and a difficult case misses an in-scope target or ranks it poorly. These examples can illustrate behavior but cannot establish overall retrieval performance or generalization.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Demo Case Comparison Table: fields reserved for verified future observations.}
+    \label{tab:demo-cases}
+    \small
+    \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.1cm}*{3}{>{\raggedright\arraybackslash}X}@{}}
+        \toprule
+        Case & Model / checkpoint; latency & Predicted IDs and ranks & Ground-truth diff verification \\
+        \midrule
+        Successful & \placeholder{version, latency} & \placeholder{IDs and ranks} & \placeholder{verified modified functions and diff} \\
+        Partial / ambiguous & \placeholder{version, latency} & \placeholder{IDs and ranks} & \placeholder{hits, misses, ambiguity and diff} \\
+        Difficult / failure & \placeholder{version, latency} & \placeholder{IDs and ranks} & \placeholder{in-scope misses and diff} \\
+        \bottomrule
+    \end{tabularx}
+\end{table}

@@ -12,3 +12,8 @@
 Report.synctex(busy)
 # Build directory
 build/
+
+# Working notes and helper scripts
+evidence/
+reviews/
+scripts/

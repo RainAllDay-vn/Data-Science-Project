@@ -1,20 +1,136 @@
 \chapter{Data Collection and Representation}
+\label{ch:data}
 
 \section{Data Requirements}
-\guide{Define a usable issue, its linked pull request, the base commit and the set of candidate functions.}
+\label{sec:data-requirements}
+
+Function localization requires a query, a reproducible repository state, and a set of candidate functions whose relevance can be assessed against a historical fix. The corpus used here derives supervision from linked issues and merged pull requests (PRs). A task instance joins the issue text to a fix and its base commit; a query--function pair associates that task with one existing function touched by the fix. One task may produce several pairs. Keeping these units separate is essential when describing attrition: losing pairs need not imply losing the corresponding task.
+
+The base revision defines the code available before the fix. Function text, path and repository identity make a target inspectable in that revision, while the patch supplies the evidence used to assign a label. The candidate pool should be drawn from the same revision so that a ranker cannot rely on the completed fix. A missing base commit, unparseable source file, unavailable issue or change with no mappable existing function can prevent construction of a usable pair. The resulting population is therefore a selected sample of historical work, not a census of all developer problems.
+
+Patch-derived relevance is an operational label rather than a complete judgment of usefulness. A changed function is evidence that the fix touched it; an unchanged function may nevertheless help explain the problem or be a valid alternative location. Conversely, a mechanical change to a function does not by itself prove that the function is central to the issue. These distinctions matter both for negative mining and for any evaluation that treats the available labels as exhaustive.
 
 \section{PyPI and GitHub Sources}
-The project dataset is SWE-Rank~\cite{swerank}.
-\guide{Describe package selection, repository URL checks and the criteria for linking merged pull requests to issues. Report counts at each step.}
+\label{sec:data-sources}
+
+The collection begins with packages ranked by PyPI download counts and searches their metadata for GitHub repository links. The saved EDA reports \edaPackages{} packages, 9,512 valid GitHub links and \edaValidGithubRepos{} distinct repositories; 282 repositories are associated with multiple packages. Normalizing links and deduplicating repositories prevents the same project from being counted once for every associated package. Popularity-ranked packages with usable links are the sampling frame, so the corpus should not be interpreted as representative of all Python software.
+
+The collection pipeline obtains PRs through the GitHub API and identifies issue references in PR titles, descriptions and commit messages using resolving language, such as ``fixes'' or ``closes.'' The progress report describes a limit of 3,000 PRs per repository and rate-limit backoff. Task assembly requires a merged PR with at least one resolved issue, a nonempty issue-derived problem statement and a nonempty non-test patch. These requirements connect a natural-language problem to an observed change, but keyword links and missing or inaccessible records can omit legitimate fixes. The exact missing-link and parsing-failure counts for the assembled population are \placeholder{recover collection failure counts and denominators from run logs}.
+
+The saved EDA reports \edaPrs{} collected PRs, \edaCandidateTasks{} candidate tasks and \edaAssembledTasks{} assembled, deduplicated tasks. These are successive summaries with their own eligibility and units; they should not be combined with another run's counts as though they were a single verified funnel. The progress report separately lists approximately 4.69 million PRs from a mining list of 7,773 repositories. Its population and collection date have not been reconciled with the EDA snapshot.
 
 \section{Integration and Cleaning}
-\guide{Explain how records are joined and deduplicated. Document missing links, parsing failures and the treatment of code blocks and tracebacks.}
+\label{sec:data-integration}
+
+Assembly records the repository, PR number, linked issue numbers, base commit, problem statement, hints, creation time and patch. The identifier combines repository and PR identity, allowing downstream records to retain their provenance even after a task expands into several function pairs. The problem statement is formed from linked issue text; optional hints come from issue comments before the first PR commit. Step 5 uses the problem statement as its query, rather than automatically appending the hint or the reference patch.
+
+The pipeline separates test changes from the implementation patch and excludes the test patch from the consolidated training record. This makes the implementation change the source of function labels, while avoiding an implicit assumption that test functions themselves are the intended retrieval targets. Grouping by repository enables each base revision and its candidate functions to be processed together. The EDA calls its assembled task collection deduplicated, but the exact deduplication keys and the run-specific cleaning sequence require verification: \placeholder{document the actual deduplication and cleaning logs}. In particular, \placeholder{verify whether and how code blocks and tracebacks were transformed in the collected issue text}. We do not infer those transformations from a cleaned-looking example.
+
+Availability and extraction failures are selection mechanisms. An issue can be inaccessible, a patch absent, or a source revision unsuitable for parsing; reporting only surviving rows hides these losses. \placeholder{recover per-stage missing-link, checkout, patch and parse-failure counts with their denominators}. Multiple linked issues, repeated descriptions and shared repositories also warrant inspection before defining evaluation groups. The saved summaries do not establish that deduplication eliminates semantic overlap or prevents related tasks from appearing in different splits.
 
 \section{Function Extraction and Relevance Labels}
-\guide{Trace a patch back to functions in the base commit. Explain how tests, additions, deletions and changes outside functions affect eligibility.}
+\label{sec:data-functions}
+
+Step 5 checks out the task's base commit and parses repository Python files into an abstract syntax tree (AST). It collects function and method spans and their source text, then maps patch lines to the pre-fix structure. For a mapped removal in an existing function, the corresponding base-revision function becomes a positive target. Each such target produces a separate row with the same query, provenance and a pool of other extracted functions. This representation allows a fix spanning several functions to supply several positive pairs without confusing the number of pairs with the number of tasks.
+
+The mapping has consequential boundaries. The extractor selects ordinary Python function definitions and methods, skips asynchronous definitions, and restricts test paths; source files above the parser's size limit or files that fail parsing do not provide candidates. Patch additions are marked newly added and are not themselves used to identify an existing positive in Step 5; deleted lines mapped to existing functions can identify one. Changes outside recognized functions, newly introduced functions, and addition-only edits may therefore produce no positive even when the fix is valid. The extraction helper's treatment of test paths has a special case for the pytest repository, so its coverage should be understood from the actual code rather than a universal test-file rule. Duplicate function identifiers can overwrite earlier entries in the extracted mapping.
+
+An extracted function not identified as changed enters the negative pool for a given task. This is a practical contrast set within the same repository and revision, but its label means only ``not mapped as changed.'' Imperfect patch mapping can put a relevant or even changed function into that pool. Likewise, the number of extracted functions does not measure all code potentially relevant to a task: modules, configuration, non-Python files and functions outside the parser's coverage are not equivalent to ordinary candidate functions.
 
 \section{Exploratory Analysis and Label Quality}
-\guide{Plot issue length, candidate counts and functions changed per fix. Audit a sample of labels and explain which filters the evidence supports.}
+\label{sec:data-eda}
+
+The saved EDA describes the material reaching each stage, not an independent validation of its labels. \placeholder{record the dated immutable EDA revision and notebook or export location for each statistic and figure}. In assembled deduplicated tasks, the median problem statement has 131 words and the median hint seven; roughly half of hints are shorter than 50 characters. Median patches change two files, contain four diff hunks, and add 20 and delete five lines. These medians characterize typical records but do not guarantee that a query contains enough context or that every fix is small. The issue-derived training query also differs from the application's PR title and description at inference; the actual training and deployment configurations require verification.
+
+The function-level search space is much larger than the typical number of labeled targets. In the mined snapshot, the median task has \edaModFnMedian{} modified functions and the 90th percentile has \edaModFnPninety{}; the median negative pool has \edaNegPoolMedian{} functions per pair and its 90th percentile has \edaNegPoolPninety{} (Figure~\ref{fig:data-pools}). These summaries describe mined examples and do not establish that all relevant functions are labeled. A large pool makes ranking useful but also provides many opportunities for unrecognized false negatives.
+
+\begin{figure}[tbp]
+\centering
+\IfFileExists{figures/eda_pool_function_breadth.png}{\includegraphics[width=0.48\linewidth]{figures/eda_pool_panel_1.png}\hfill\includegraphics[width=0.48\linewidth]{figures/eda_pool_panel_2.png}\\[2mm]\includegraphics[width=0.48\linewidth]{figures/eda_pool_panel_3.png}}{\figplaceholder{0.8\linewidth}{4cm}{EDA function and negative-pool breadth}}
+\caption{Negative-pool sizes, modified functions per task, and mining outcomes}
+\label{fig:data-pools}
+\end{figure}
+
+Table~\ref{tab:data-funnel} and Figure~\ref{fig:data-funnel} show the EDA pair and task counts. From expansion to filtering, 24.1\% of pairs and 71.1\% of distinct tasks remain, using the respective expanded counts as denominators. Filtering processed 7,654 repositories, of which \edaFilteredRepos{} had filtered pairs. In the separate 7,661-repository distribution universe, \edaZeroPairRepos{} (\edaZeroPairPct{}) had no mined pairs. These denominators are not interchangeable, and an empty output is distinct from an unprocessed repository.
+
+\begin{table}[tbp]
+\centering
+\caption{Saved EDA funnel. Pairs are rows; tasks are distinct issue--PR instances within the respective stage.}
+\label{tab:data-funnel}
+\begin{tabular}{lrr}
+\toprule
+Stage & Pairs & Distinct tasks \\
+\midrule
+Mined & \edaMinedPairs{} & \edaMinedTasks{} \\
+Expanded & \edaExpandedPairs{} & \edaExpandedTasks{} \\
+Filtered & \edaFilteredPairs{} & \edaFilteredTasks{} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]
+\centering
+\IfFileExists{figures/eda_funnel_pairs_tasks.png}{\includegraphics[width=0.9\linewidth]{figures/eda_funnel_pairs_tasks.png}}{\figplaceholder{0.8\linewidth}{4cm}{EDA pairs and tasks funnel}}
+\caption{EDA stage counts for query--function pairs and distinct tasks}
+\label{fig:data-funnel}
+\end{figure}
+
+The selection rule favors examples already ranked highly by the mining model. In the expanded snapshot, 24.3\% of pairs have positive score rank 0--10; all filtered pairs satisfy that cutoff. The default filter also requires at least one negative at rank 3--25. The median positive rank changes from \edaRankBeforeMedian{} to \edaRankAfterMedian{} after selection. This is a selected distribution, not evidence of improved retrieval on unseen tasks. Rank 0--10 comprises eleven rank values; tied scores can share a rank, so this does not impose an eleven-function cap.
+
+The automated identity check found no positive target in its own negative pool in the \edaMinedPairs{} mined, \edaExpandedPairs{} expanded and \edaFilteredPairs{} filtered pairs scanned. This checks exact identity only: it cannot rule out semantically relevant negatives, incomplete patch labels, duplicate tasks across splits or other forms of leakage. Figure~\ref{fig:data-audit} summarizes the saved counts with a neutral title. A manual relevance audit and its sampling protocol are not available: \placeholder{report audit sampling design, annotator agreement and positive/negative error rates}.
+
+\begin{figure}[tbp]
+\centering
+\IfFileExists{figures/eda_cutoff_leakage_audit_neutral.png}{\includegraphics[width=0.9\linewidth]{figures/eda_cutoff_leakage_audit_neutral.png}}{\figplaceholder{0.8\linewidth}{4cm}{EDA rank and identity audit}}
+\caption{Percent of pairs with target rank 0--10 (expanded vs.\ filtered)}
+\label{fig:data-audit}
+\end{figure}
+
+Repeated queries complicate evaluation. The EDA counts \edaExpandedDupRows{} expanded and \edaFilteredDupRows{} filtered extra exact-query occurrences using rows minus distinct queries within repository-level processing, with streamed shard aggregation requiring further verification. They are not counts of duplicate tasks, pairwise matches or cross-split leakage; several targets from one task can repeat a query. The notebook reports \edaLargeHeavyPct{} for filtered instances in large and heavy repository tiers, but the helper weights repositories using a selected per-repository field with fallbacks, and the saved output does not establish that field or its denominator. It is therefore not a verified share of globally distinct tasks. The tier consistency check is not evidence of an actual held-out split.
+
+The three source snapshots must remain separate (Table~\ref{tab:data-snapshots}). The manifest calls its Step 6 and 7 counts instances and reports \manifestRetentionPct{} overall retention; the EDA reports pairs and distinct tasks separately. Their populations and exact unit correspondence are unresolved. \placeholder{reconcile snapshot dates, populations, processing runs and count units using original manifests}. Until then, differences must not be attributed to a particular failure or pipeline change.
+
+\begin{table}[tbp]
+\centering
+\caption{Reported snapshots; a dash denotes a measure not supplied in the cited summary, not zero. No cross-snapshot funnel is implied.}
+\label{tab:data-snapshots}
+\begin{tabular}{p{0.20\linewidth}p{0.36\linewidth}p{0.31\linewidth}}
+\toprule
+Source & Reported volume & Scope / limitation \\
+\midrule
+Saved EDA & \edaPrs{} PRs; \edaMinedPairs{} mined and \edaFilteredPairs{} filtered pairs & 7,654 processed at filtering; \edaFilteredRepos{} with pairs \\
+Manifest & \manifestMinedInstances{} mined and \manifestFilteredInstances{} filtered instances & \manifestCompletedRepos{} completed repositories; \manifestRetentionPct{} retention \\
+Progress report & Approximately 4.69 million PRs & 7,773 repository mining list; later stages not comparable here \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \section{Training Examples and Hard Negatives}
-\guide{Show one query, a changed function and a plausible unchanged candidate. Explain negative selection and the risk of false negatives.}
+\label{sec:data-training}
+
+Step 6 scores the positive and same-repository negative functions against the query and keeps highly scored negatives as challenging alternatives. Current code normalizes query and code embeddings, scores their dot products and computes a zero-based score rank as the number of candidates with strictly higher scores. Its default retains up to 50 mined negatives. Ties share a rank. The sample README and manifest name CodeBERT, whereas current code defaults to \path{cornstack/CodeRankEmbed}; \placeholder{verify the historical mining checkpoint and training checkpoint from saved run configuration}. The sample's score magnitudes should not be assumed to come from the current normalized-score implementation.
+
+Step 7 retains a row only if its positive rank is 0--10 inclusive and at least one negative has rank 3--25 inclusive; it keeps the qualifying negatives within that range. Thus the positive condition permits eleven score-rank values, and the negative condition is a required second filter rather than merely a trimming operation. Excluding ranks 0--2 is a heuristic intended to reduce ambiguous negatives, not proof that the remaining candidates are irrelevant. The filter selects a particular training population; its effect on generalization requires comparison on independently held-out repositories, including eligible examples excluded by the cutoff.
+
+Table~\ref{tab:data-example} traces one saved Step 7 record. Its query asks for a missing-file exception, and the positive is the pre-fix \texttt{startfile} function. One retained negative is an HTML-file extension helper in the same repository snapshot. Its high mining rank makes it a selected alternative, not a human-confirmed relevance judgment. The stored negative identifier is a synthetic \texttt{doc\_2}; the path appears in the corresponding code text, so the two fields should not be conflated.
+
+\begin{table}[tbp]
+\centering
+\caption{First record in the supplied \texttt{universal-startfile} Step 7 sample. Scores and ranks are stored values; the historical scoring checkpoint is unverified.}
+\label{tab:data-example}
+\begin{tabular}{p{0.25\linewidth}p{0.67\linewidth}}
+\toprule
+Field & Value \\
+\midrule
+Instance & \texttt{jacebrowning\_\_universal-startfile-9} \\
+Repository & \texttt{jacebrowning/universal-startfile} \\
+Base commit & \texttt{21d62281392b5805e3233d8a3cff74ef7070ffa6} \\
+Query & Raise proper exception for missing files; match \texttt{os.startfile} behavior or raise \texttt{FileNotFoundError}. \\
+Positive & \texttt{src/startfile/utils.py/startfile}; score 200.25, rank 1 \\
+One negative & \texttt{doc\_2}, code path \path{universal-startfile/scent.py/html_files}; score 89.125, rank 3 \\
+Other negatives & Four saved candidates at ranks 4, 5, 6 and 7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The record preserves enough provenance to inspect the pre-fix target and negative in context, but neither rank nor stored score verifies their semantic labels. A useful follow-up is to review positives and hard negatives from both retained and rejected examples, then report results by repository and extraction coverage. The saved evidence supports the construction and descriptive analysis above; it does not establish a held-out performance gain or a measured false-negative rate.
