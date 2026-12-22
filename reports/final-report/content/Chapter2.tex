@@ -119,27 +119,43 @@ Repeated queries complicate evaluation. The EDA records \edaExpandedDupRows{} ex
 \section{Training Examples and Hard Negatives}
 \label{sec:data-training}
 
-Hard-negative mining scores the positive and same-repository negative functions against the query and keeps highly scored negatives as challenging alternatives. The current implementation normalizes query and code embeddings from \path{cornstack/CodeRankEmbed}, computes their dot products, and assigns a zero-based score rank equal to the number of candidates with strictly higher scores (ties share a rank), retaining up to 50 mined negatives by default. Earlier sample artifacts reference CodeBERT rather than normalized \path{cornstack/CodeRankEmbed} embeddings, so their stored score magnitudes differ from normalized cosine scores.
+Table~\ref{tab:data-example} shows a training example from the \href{https://huggingface.co/donggcao18/swerankembed-small-neg8\#training-details}{\texttt{swerankembed-small-neg8} model card}. The table shows the query title, the positive function and one hard negative from the same class. The model uses \texttt{CachedMultipleNegativesRankingLoss} to encourage a higher score for the positive than for competing functions.
 
-Quality filtering retains a row only if its positive rank is 0--10 inclusive and at least one negative has rank 3--25 inclusive, keeping the qualifying negatives within that range. Because both conditions must hold, the negative window acts as a filtering rule rather than only a trimming step. Excluding ranks 0--2 is a heuristic intended to reduce ambiguous negatives, not proof that the remaining candidates are irrelevant. Evaluating how this cutoff affects generalization requires comparison on independently held-out repositories, including examples excluded by the filter.
-
-Table~\ref{tab:data-example} traces one saved filtered training record. Its query asks for a missing-file exception, and the positive is the pre-fix \texttt{startfile} function. One retained negative is an HTML-file extension helper in the same repository snapshot. Its high mining rank makes it a selected alternative rather than a human-confirmed relevance judgment, and the stored negative identifier \texttt{doc\_2} is synthetic and separate from the file path inside its code text.
-
-\begin{table}[tbp]
+\begin{table}[H]
 \centering
-\caption{Example filtered training record from \texttt{universal-startfile}}
+\caption{Changing versus reading a pin mode in the MCP2221 class.}
 \label{tab:data-example}
-\begin{tabular}{p{0.25\linewidth}p{0.67\linewidth}}
+\begin{tabular}{p{0.22\linewidth}p{0.68\linewidth}}
 \toprule
-Field & Value \\
+Field & Content \\
 \midrule
-Instance & \texttt{jacebrowning\_\_universal-startfile-9} \\
-Repository & \texttt{jacebrowning/universal-startfile} \\
-Base commit & \texttt{21d62281392b5805e3233d8a3cff74ef7070ffa6} \\
-Query & Raise proper exception for missing files; match \texttt{os.startfile} behavior or raise \texttt{FileNotFoundError}. \\
-Positive & \texttt{src/startfile/utils.py/startfile}; score 200.25, rank 1 \\
-One negative & \texttt{doc\_2}, code path \path{universal-startfile/scent.py/html_files}; score 89.125, rank 3 \\
-Other negatives & Four saved candidates at ranks 4, 5, 6, and 7 \\
+Query & Preserve MCP2221 analog references during pin-mode changes \\
+Positive & \texttt{MCP2221.gp\_set\_mode} \\
+Hard negative & \texttt{MCP2221.gp\_get\_mode} \\
 \bottomrule
 \end{tabular}
 \end{table}
+
+\paragraph{Why the getter is a hard negative.}
+The issue concerns a side effect of changing a pin's mode. Both methods read the same device settings, but only the setter updates the pin configuration. These excerpts show the distinction.
+
+\begin{lstlisting}[language=Python,basicstyle=\small\ttfamily,columns=fullflexible,keepspaces=true]
+# Positive (excerpt)
+def gp_set_mode(self, pin, mode):
+    ...
+    sram = self._hid_xfer(b"\x61")
+    ...
+    self._gp_config[pin] = mode
+    ...
+
+# Hard negative (excerpt)
+def gp_get_mode(self, pin):
+    return self._hid_xfer(b"\x61")[22 + pin] & 0x07
+\end{lstlisting}
+
+The published setter also contains logic to preserve the analog references. The preview identifies it as the positive but does not establish that the displayed code predates the fix.
+
+\paragraph{Negative selection and false negatives.}
+The project pipeline ranks functions by similarity to the query, starting at rank zero. Step~7 requires a positive at ranks 0--10 and at least one negative at ranks 3--25, inclusive. Skipping the first three positions aims to avoid ambiguous negatives, while the upper bound keeps the focus on highly ranked alternatives. These cutoffs are heuristics. The model card does not report the getter's rank.
+
+An unchanged function can still help a developer diagnose the issue. For example, a developer could call \texttt{gp\_get\_mode} to check the mode before and after a change. If the goal includes finding diagnostic code, penalizing the getter could suppress a useful result. This is the risk of treating every unchanged function as irrelevant.
