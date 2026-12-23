@@ -1,0 +1,427 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>From GitHub issues to Python functions · Research presentation</title><style>/* ===========================================
+   FIXED 16:9 STAGE: MANDATORY BASE STYLES
+   Include this ENTIRE file in every presentation.
+   Slides are authored at 1920×1080 and scaled as a whole.
+   =========================================== */
+
+/* 1. Lock the browser viewport */
+html,
+body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: var(--stage-bg, #000);
+}
+
+/* 2. Full-window deck viewport */
+.deck-viewport {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    background: var(--stage-bg, #000);
+}
+
+/* 3. Fixed 16:9 design canvas.
+   JavaScript sets transform: translate(...) scale(...). */
+.deck-stage {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    transform-origin: 0 0;
+    background: var(--slide-bg, #fff);
+}
+
+/* 4. Slides stack inside the fixed stage.
+   Content must be laid out at 1920×1080, not reflowed per device. */
+.slide {
+    position: absolute;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    display: block;
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+    background: var(--slide-bg, #fff);
+}
+
+.slide.active,
+.slide.visible {
+    visibility: visible;
+    opacity: 1;
+    pointer-events: auto;
+    z-index: 1;
+}
+
+/* 5. Keep media inside authored slide bounds */
+img,
+video,
+canvas,
+svg {
+    max-width: 100%;
+    max-height: 100%;
+}
+
+/* 6. Presentation chrome stays outside the slide design system */
+.deck-controls {
+    position: fixed;
+    left: 50%;
+    bottom: 22px;
+    transform: translateX(-50%);
+    z-index: 1000;
+}
+
+/* 7. Print one fixed-size slide per page */
+@media print {
+    html,
+    body {
+        width: 1920px;
+        height: auto;
+        overflow: visible;
+        background: #fff;
+    }
+
+    .deck-viewport {
+        position: static;
+        overflow: visible;
+        background: #fff;
+    }
+
+    .deck-stage {
+        position: static;
+        width: auto;
+        height: auto;
+        transform: none !important;
+        background: none;
+    }
+
+    .slide {
+        position: relative;
+        display: block !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+        pointer-events: auto !important;
+        width: 1920px;
+        height: 1080px;
+        break-after: page;
+        page-break-after: always;
+    }
+
+    .slide:last-child {
+        break-after: auto;
+        page-break-after: auto;
+    }
+
+    .deck-controls {
+        display: none !important;
+    }
+}
+
+/* 8. Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.2s !important;
+    }
+}
+
+*{box-sizing:border-box}
+:root{--stage-bg:#102c41;--navy:#102c41;--teal:#006e65;--tint:#e2f4ee;--amber:#995200;--gold:#fff0d6;--line:#bdcecf}
+body{font:36px/1.32 'Segoe UI',Arial,sans-serif;color:var(--navy);font-variant-numeric:tabular-nums}
+.slide{padding:56px 100px}
+header,footer,.row{display:flex;justify-content:space-between;align-items:center}
+header,footer,.tag,th{font:bold 26px/1.25 Consolas,monospace;text-transform:uppercase;letter-spacing:1.3px}
+header{padding-bottom:21px;border-bottom:2px solid var(--line);color:#536978}
+header span:first-child,.tag,b{color:var(--teal)}
+.slide footer{position:absolute;right:100px;bottom:18px;font-size:25px;letter-spacing:0}
+.slide footer span{display:none}
+.slide footer b{color:#496275}
+h1,h2,p,blockquote{margin:0}
+h1{font:normal 68px/1.08 Georgia,serif;letter-spacing:-2px;margin:34px 0 30px}
+h2{font:normal 46px/1.18 Georgia,serif;letter-spacing:-1px}
+main{height:711px;display:flex;flex-direction:column;justify-content:space-evenly;gap:20px}
+main>*{flex-shrink:0}
+code,.num{font-family:Consolas,monospace}
+.num{font-size:70px;line-height:1.1;letter-spacing:-3px}
+small,.sm{font-size:30px}
+.warn{color:var(--amber)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:65px;align-items:center}
+.sep{border-left:3px solid var(--line);padding-left:54px}
+.strip{background:var(--tint);border-left:7px solid var(--teal);padding:23px 32px}
+.rule{border-top:2px solid var(--line);padding-top:24px}
+.tree{font:35px/1.49 Consolas,monospace;white-space:pre}
+.tree strong{color:#536978}
+.lane{display:grid;grid-template-columns:390px 1fr 400px;gap:28px;align-items:center;border-bottom:2px solid var(--line);padding:22px 0;font-size:32px}
+.lane strong{font-size:36px}
+.lane span:last-child{color:#435e70}
+.arrow{color:var(--teal);font-size:55px}
+.center{text-align:center}
+table{border-collapse:collapse;width:100%;font-size:34px}
+td,th{border-bottom:2px solid var(--line);padding:19px 20px;text-align:left}
+th{color:#496275;font-size:26px}
+.hi{background:var(--tint)}
+.chart{width:100%;overflow:visible;font:30px 'Segoe UI',sans-serif;fill:var(--navy)}
+.track{height:35px;background:#e7eeee;position:relative}
+.track i{display:block;height:100%;background:var(--teal)}
+.track:after{content:'';position:absolute;left:96.4%;top:-7px;bottom:-7px;border-left:3px dashed #607584}
+.ranks div{padding:24px 36px;text-align:center;font-weight:600;background:var(--tint);color:var(--teal)}
+.ranks .skip{background:var(--gold);color:var(--amber)}
+.ranks span{display:block;font:70px Consolas}
+.active main{animation:appear .32s both}
+.active .bar{transform-box:fill-box;transform-origin:left;animation:grow .6s both}
+@keyframes appear{from{opacity:0;transform:translateY(12px)}}
+@keyframes grow{from{transform:scaleX(0)}}
+nav{position:fixed;bottom:1.7%;left:50%;transform:translateX(-50%);z-index:8;background:#091a26;border-radius:8px;padding:4px;opacity:0;transition:opacity .2s}
+nav:hover,nav:focus-within,nav.show{opacity:1}
+button{background:none;border:0;color:white;cursor:pointer;font-size:14px;padding:8px}
+button:hover{color:#7ce3cb}
+aside{position:fixed;z-index:10;bottom:10%;left:10%;width:80%;background:white;color:#102d40;padding:32px;font-size:21px;white-space:pre-line;box-shadow:0 8px 50px #0004;max-height:70vh;overflow:auto}
+[contenteditable=true]{outline:3px dashed var(--teal)}
+
+@page{size:1920px 1080px;margin:0}
+@media print{nav,aside{display:none}*{animation:none!important;print-color-adjust:exact}}
+aside{font-size:clamp(17px,1.6vw,26px);line-height:1.45}
+
+.topic{display:grid;grid-template-columns:550px auto;gap:55px;align-items:center;padding:32px 0;border-top:2px solid #bdcecf}
+.topic h2{color:var(--teal);font-size:44px}
+.topic p{font-size:37px}
+.agenda{display:grid;grid-template-columns:120px 1fr 220px;align-items:center;border-top:2px solid var(--line);padding:25px 0}
+.agenda h2{font-size:52px}
+.agenda small{text-align:right}
+.agenda b{font:52px Consolas}
+.phase{align-self:start;line-height:2}
+.phase h2{color:var(--teal);border-bottom:2px solid var(--line);padding-bottom:24px;margin-bottom:12px}
+.phase b{font:34px Consolas;color:var(--teal);margin-right:20px}
+.pathway{display:flex;align-items:center;gap:45px}
+.pathway>div{flex:1}
+.pathway h2{margin:20px 0}
+.pathway .arrow{font-size:74px}
+</style><style>
+.pipeline5{height:766px;justify-content:space-between;gap:16px}
+.pipeline5 .grid{grid-template-columns: .93fr 1.07fr;align-items:start;gap:68px}
+.pipeline5 h2{font-size:44px;color:var(--teal);border-bottom:2px solid var(--line);padding-bottom:16px;margin-bottom:22px}
+.pipeline5 .step{display:grid;grid-template-columns:68px 1fr;margin-bottom:22px;line-height:1.22}
+.pipeline5 .step b{font:35px Consolas}
+.pipeline5 strong{font-size:35px}
+.pipeline5 p{font-size:30px;margin-top:5px}
+.pipeline5 .terms{display:grid;grid-template-columns: .8fr 1.25fr 1fr;background:var(--tint);padding:25px 35px;gap:34px;font-size:34px}
+.pipeline5 .terms div+div{border-left:2px solid #aacdc4;padding-left:34px}
+</style><style>
+.slide:nth-child(1) .agenda small{font-size:36px;font-weight:600;color:var(--teal)}
+.slide:nth-child(3) .topic,.slide:nth-child(4) .topic{grid-template-columns:420px 1fr}
+.slide:nth-child(4) .topic p{line-height:1.4}
+.slide:nth-child(6) .sm,.slide:nth-child(6) small{font-size:33px}
+.slide:nth-child(7) .strip small{font-size:35px;font-weight:600}
+.slide:nth-child(8) td{padding:13px 16px}
+.slide:nth-child(8) .strip,.slide:nth-child(12) .strip,.slide:nth-child(14) .strip{font-size:33px;padding:18px 27px}
+.slide:nth-child(10) .sep>div{padding:12px 0!important}
+.slide:nth-child(10) .sep>div:last-child{border-bottom:none!important}
+.slide:nth-child(12) td,.slide:nth-child(12) th{padding:14px 22px}
+.slide:nth-child(12) tr>*:nth-child(n+3){text-align:right}
+.ranks>div{width:23.5%;padding:22px 5px}
+.slide:nth-child(14) svg{height:445px}
+.rates{display:grid;gap:34px}
+.rate{display:grid;grid-template-columns:510px 1fr 145px;align-items:center;gap:30px}
+.rateaxis{display:flex;justify-content:space-between;margin:0 153px 0 520px;font-size:29px;color:#465e70}
+.rate strong{font-size:35px;font-weight:600}
+.rate>div{height:59px;background:repeating-linear-gradient(to right,#ccdadd 0 2px,#eaf0f1 2px 20%)}
+.rate i{background:var(--teal);height:100%;display:block}
+.rate b{font-size:45px;text-align:right}
+.repo td b{font-size:38px}
+.repo th:last-child{padding-right:24px;color:var(--teal)}
+.repo td{padding-block:11px}
+.slide:nth-child(18) p{font-size:34px}
+.slide:nth-child(19) td{padding:16px 19px}
+</style><style>
+.slide:nth-child(11) h1{font-size:69px}
+.slide:nth-child(18) .repo td{padding-block:26px}
+.slide:nth-child(19) td:first-child{width:405px;text-align:right;padding-right:80px}
+.slide:nth-child(19) th:first-child{text-align:right;padding-right:80px}
+.slide:nth-child(19) td+td{font-size:40px}
+.slide:nth-child(10) table{font-size:33px}
+.slide:nth-child(10) td{padding:25px 12px}
+.match{display:grid;grid-template-columns:350px 1fr;align-items:center;row-gap:48px;font-size:46px}
+.match code{font-size:48px}
+mark{color:#005d54;background:#bee9db;border-bottom:5px solid var(--teal);padding:3px 5px}
+.dual{display:grid;grid-template-columns:1.6fr 90px 1fr;align-items:center;gap:42px}
+.routes>div{border-top:2px solid var(--line);padding:42px 0;font-size:40px}
+.routes>div:last-child{border-bottom:2px solid var(--line)}
+.dual .arrow,.experiment .arrow{font-size:74px;line-height:1.55}
+.slide:nth-child(23) .tag{margin-bottom:40px}
+.order{background:var(--tint);font-size:46px;padding:32px 24px;margin:42px 0 15px}
+.places{display:flex;gap:7px}
+.places span{flex:1;text-align:center;padding:19px 0;background:#eaf0f1;font:44px Consolas}
+.places .hit{background:var(--teal);color:white}
+.experiment .strip{max-width:510px}
+.experiment strong{font-size:41px}
+.experiment p{margin-top:14px}
+.slide:nth-child(26) td{padding-block:30px}
+.slide:nth-child(26) td:first-child{color:var(--teal);font-weight:600}
+.slide:nth-child(4) .topic,.slide:nth-child(28) .topic{padding:43px 0}
+</style><body><div class="deck-viewport"><div class="deck-stage"><section class="slide"><header><span>Presentation overview</span><span>Overview</span></header><h1 style="font-size:71px">From GitHub issues to Python functions</h1><main><div><div class="agenda"><b>01</b><h2>Problem Introduction and Problem Definition</h2><small>02–04</small></div><div class="agenda"><b>02</b><h2>Data Collection and EDA</h2><small>05–19</small></div><div class="agenda"><b>03</b><h2>Methodology</h2><small>20–23</small></div><div class="agenda"><b>04</b><h2>Experiments and Evaluation</h2><small>24–28</small></div><div class="agenda"><b>05</b><h2>Live Demonstration</h2><small>29</small></div></div></main><footer><span>From GitHub issues to Python functions</span><b>01 / 29</b></footer><template>When someone reports a bug, where should a developer start looking? We will define that search problem, show how we learn from past fixes, compare ways to rank functions and explain how we would test them on unfamiliar projects. We’ll finish with a live demonstration.
+
+Transition — Let’s start with a real Python issue.</template></section>
+<section class="slide"><header><span>Part 1 · Problem Introduction and Problem Definition</span><span>EasyDict · Issue #46</span></header><h1 style="font-size:71px">From a Bug Report to a Code Change</h1><main><h2>Why does the app crash when no theme is set?</h2><div class="grid"><div><div class="tag">Illustrative example · EasyDict #46</div><pre style="font:42px/1.6 Consolas;background:#102c41;color:white;padding:36px">settings = EasyDict()
+settings.pop(<span style="color:#89ead0">"theme"</span>, <span style="color:#89ead0">"light"</span>)</pre><p>The setting is missing. The default is <code>"light"</code>.</p></div><div class="sep"><div class="tag">Expected</div><div class="num"><b>"light"</b></div><p>Return the default theme.</p><br><div class="tag warn">Actual</div><code class="warn" style="font-size:56px">AttributeError</code><p>Deleting the missing key fails.</p></div></div><div class="strip"><b>Which function should the developer inspect first?</b></div></main><footer><span>Final report §1.1 · makinacorpus/easydict #46 and PR #47</span><b>02 / 29</b></footer><template>Imagine you maintain a Python project with thousands of functions. A user reports a crash. Where would you start? Here is a simplified version of a real EasyDict bug. Think of settings as a list of saved preferences. It starts empty. The second line asks for the theme and supplies light as a fallback. The old code tried to delete the missing setting before it could return that fallback. This report actually named pop, which gives us a head start. Many users can describe only what they saw. Searching for a word like theme may never lead us to the library code that failed.
+
+Transition — How can we turn that search into a precise task?</template></section>
+<section class="slide"><header><span>Part 1 · Problem Introduction and Problem Definition</span><span>Final report §1.2</span></header><h1 style="font-size:71px">Task and Objectives</h1><main><h2><b>Function-level issue localization</b> ranks existing functions by their relevance to a reported issue.</h2><div><div class="topic"><h2>Input</h2><p>Issue description + code before the fix</p></div><div class="topic"><h2>Process</h2><p>Rank existing functions by relevance</p></div><div class="topic"><h2>Output</h2><p>Function names and file paths, in ranked order</p></div></div><div class="strip">A <b>target</b> is a function the fix changed, such as <code>EasyDict.pop()</code>.</div></main><footer><span>Final report §1.2</span><b>03 / 29</b></footer><template>Localization means finding where to look. Function-level means we point to a particular method inside a file. In EasyDict, pull request #47 changed the pop method. We call it a target because the fix changed it. We know that from the accepted patch, which gives us a way to check a ranking after the fact. At search time the system sees only the issue and the earlier code. The developer still diagnoses the problem and writes the fix. An unchanged function may also be worth inspecting.
+
+Our goal is to reduce the number of functions a developer needs to inspect.
+
+Transition — What would make that list useful on a project the model has never seen?</template></section>
+<section class="slide"><header><span>Part 1 · Problem Introduction and Problem Definition</span><span>Final report §1.3</span></header><h1 style="font-size:71px">Research Questions</h1><main><div><div class="topic"><h2>RQ1 · Effectiveness</h2><p>Can training on past fixes outperform keyword search and pretrained models?</p></div><div class="topic"><h2>RQ2 · Difficulty</h2><p>How do incomplete reports and complex fixes affect retrieval?</p></div><div class="topic"><h2>RQ3 · Data quality</h2><p>Does filtering training examples help on unfamiliar projects?</p></div></div></main><footer><span>Final report §1.3</span><b>04 / 29</b></footer><template>First, how far down the list does a developer have to look? The EasyDict report names pop, so a keyword search already has a strong clue. Second, what if the report just says the app crashed, or the fix touches several functions? Finding one may leave others undiscovered. Third, we choose which past fixes the model learns from. To test whether that choice helps, we will compare models on the same issues from unfamiliar projects.
+
+Transition — To answer these questions, we need real issues linked to the functions developers changed. How can we build that dataset?</template></section>
+<section class="slide"><header><span>Part 2 · Data Collection and EDA</span><span>Seven pipeline steps</span></header><h1 style="font-size:71px">How a historical fix becomes a training example</h1><main class="pipeline5"><div class="grid"><div><h2>Data crawling</h2><div class="step"><b>01</b><div><strong>PyPI Package Crawling</strong><p>Find popular packages</p></div></div><div class="step"><b>02</b><div><strong>GitHub Repository Filtering</strong><p>Identify unique source repositories</p></div></div><div class="step"><b>03</b><div><strong>PR &amp; Issue Scraping</strong><p>Collect issues and accepted fixes</p></div></div></div><div><h2>Data cleaning and preparation</h2><div class="step"><b>04</b><div><strong>Task Dataset Consolidation</strong><p>Combine tasks in a separate export</p></div></div><div class="step"><b>05</b><div><strong>Issue–Function Pair Mining</strong><p>Map removed lines to functions</p></div></div><div class="step"><b>06</b><div><strong>Issue–Function Similarity Ranking</strong><p>Rank functions by relevance</p></div></div><div class="step"><b>07</b><div><strong>Quality Filtering</strong><p>Select training pairs</p></div></div></div></div><div class="terms"><div><b>Issue</b><p>Reported problem</p></div><div><b>Task</b><p>Issue + original code + fix</p></div><div><b>Pair</b><p>Issue + target function</p></div></div></main><footer><span>EDA report, pp. 3–4</span><b>05 / 29</b></footer><template>Think back to EasyDict. A user reported that a missing key caused an error. That report is the issue. When we connect it to the code before the change and the fix in pull request #47, we have a task.
+
+The left column shows how we find those records. We start with popular Python packages, locate their source code on GitHub and collect issues with accepted fixes.
+
+The right column shows how we turn those records into training examples. Step 4 combines the tasks into a separate export. Step 5 can read each project’s task file directly. It uses removed lines to identify the functions that changed. For EasyDict, we pair issue #46 with the pop method. If a fix changes two existing functions, one task can give us two pairs. We then rank the alternatives and filter the examples for training.
+
+Transition — Let’s start with data crawling. We began with 11,000 packages. Why did we end up with only 7,766 projects?</template></section>
+<section class="slide"><header><span>Part 2 · Data Collection and EDA</span><span>Steps 1–2</span></header><h1 style="font-size:71px">Why do 11,000 packages lead to 7,766 projects?</h1><main><p><b>Package</b> · Installable software &nbsp; &nbsp; <b>Repository</b> · Project code and history</p><div class="row center"><div><div class="num">11,000</div>Ranked packages</div><div class="warn sm"><div class="arrow">⟶</div>1,488 packages<br>without usable links</div><div><div class="num">9,512</div>Usable GitHub links</div><div class="warn sm"><div class="arrow">⟶</div>1,746 repeated<br>references</div><div><div class="num"><b>7,766</b></div>Distinct repositories</div></div>
+<div class="row rule"><code>azure-core<br><br>azure-identity</code><div class="arrow">↘<br>↗</div><div><b><code>Azure/azure-sdk-for-python</code></b><br><small>Two packages, one project</small></div><div class="sep" style="width:570px"><b>282 repositories</b> serve multiple packages.</div></div></main><footer><span>Final report §2.2 · EDA report, pp. 10–12</span><b>06 / 29</b></footer><template>We start from HugoVK’s download ranking on the Python Package Index, or PyPI. We read the package metadata and normalize a usable GitHub link to its owner and repository name. Two different things reduce the count. First, 1,454 packages lack a link, 28 have a non-GitHub link and six links cannot be parsed. Second, several packages share the same source project. Removing repeated references saves collection work. Missing links have a different consequence because those projects may be absent from the sample. Our results mainly describe popular Python packages with accessible GitHub links.
+
+The Azure repository alone serves 169 packages. We collect each project history once.
+
+Transition — Once we have a repository, we need to find changes that explain which problem they solved.</template></section>
+<section class="slide"><header><span>Part 2 · Data Collection and EDA</span><span>Step 3</span></header><h1>Which pull requests qualify?</h1><main><p>A <b>pull request (PR)</b> proposes changes. A <b>patch</b> records the edits.</p><div class="grid"><div><div class="tag">Eligibility checks</div><p style="margin-top:28px"><b>✓</b> &nbsp; Merged pull request</p><p style="margin-top:28px"><b>✓</b> &nbsp; Linked, resolved issue</p><p style="margin-top:28px"><b>✓</b> &nbsp; Nonempty problem description</p><p style="margin-top:28px"><b>✓</b> &nbsp; Implementation changes beyond tests</p></div><div class="sep"><div class="tag">EasyDict · Issue #46</div><h2>Missing key raises AttributeError</h2><div class="arrow">↓</div><div class="tag">Merged PR #47</div><h2>Check before deletion</h2></div></div><div class="strip"><b>3,779,509 PRs → 396,124 candidate tasks</b> &nbsp; · &nbsp; 10.5 tasks per 100 PRs</div></main><footer><span>EasyDict #46 · PR #47 · Step 3</span><b>07 / 29</b></footer><template>Closing a PR does not mean the maintainers accepted the change, so we check whether it was merged. We also need issue text to serve as a query and implementation changes to identify possible targets. A test-only patch cannot supply those targets under our rules. The collector examines up to 3,000 recent closed PRs per repository. That bounds collection cost but can leave out older history. Keyword matching can also miss genuine fixes. The 10.5% ratio describes the observed yield. It cannot tell us which individual check removed the most records.
+
+We look for issue references in the PR or its commits and separate tests from implementation changes.
+
+Transition — How do we store issue #46 and its fix without giving the search system the answer?</template></section>
+<section class="slide"><header><span>Part 2 · Data Collection and EDA</span><span>Step 4</span></header><h1 style="font-size:71px">What goes into one task?</h1><main><table><tr class=""><th>Field</th><th>EasyDict #46</th><th>Purpose</th></tr><tr class="hi"><td>Problem statement</td><td>Missing key error</td><td>Search query</td></tr><tr class=""><td>Base commit</td><td><code>dd58934</code></td><td>Original code</td></tr><tr class=""><td>Earlier comments</td><td>Missing key example</td><td>Optional hints</td></tr><tr class=""><td>Implementation patch</td><td>Check before deletion</td><td>Target labels</td></tr></table><div class="strip"><b>260,639 tasks</b> in the Step 4 export. Step 5 reads project files directly.</div></main><footer><span>EasyDict #46 · PR #47 · Step 4</span><b>08 / 29</b></footer><template>The task ID combines the repository and pull request, so we can trace multiple training rows back to the same fix. We keep comments updated before the first PR commit as optional hints. The consolidated export groups tasks by repository, shuffles them within each group and removes test patches. The important separation is between the question and the answer. The retriever sees the issue text and searches the original code. The accepted patch helps us assign labels. We cannot attribute the entire difference between the candidate and assembled counts to duplicate removal without matching individual records.
+
+The 396,124 candidates and the 260,639 exported records describe separate snapshots. Without matching records, we cannot say how much of the difference comes from any specific rule. The next chart compares the two populations.
+
+The base commit identifies the snapshot before the fix. We exclude the test patch from the consolidated export.
+
+Transition — Since we have both the issue and earlier comments, which text is consistently available?</template></section>
+<section class="slide"><header><span>Part 2 · Data Collection and EDA</span><span>Step 4 · EDA of assembled tasks</span></header><h1 style="font-size:66px">Issue descriptions are usually longer than hints</h1><main><div class="grid" style="grid-template-columns:1.55fr 1fr"><svg class="chart" viewBox="0 0 1040 606" role="img"><path d="M60.0,138 L60.0,543" stroke="#cfdbdf" stroke-width="2" fill="none"/><text x="60.0" y="583" text-anchor="middle" fill="#536978" font-size="28" font-weight="400">0%</text><path d="M193.33333333333334,138 L193.33333333333334,543" stroke="#cfdbdf" stroke-width="2" fill="none"/><text x="193.33333333333334" y="583" text-anchor="middle" fill="#536978" font-size="28" font-weight="400">10%</text><path d="M326.6666666666667,138 L326.6666666666667,543" stroke="#cfdbdf" stroke-width="2" fill="none"/><text x="326.6666666666667" y="583" text-anchor="middle" fill="#536978" font-size="28" font-weight="400">20%</text><path d="M460.0,138 L460.0,543" stroke="#cfdbdf" stroke-width="2" fill="none"/><text x="460.0" y="583" text-anchor="middle" fill="#536978" font-size="28" font-weight="400">30%</text><path d="M593.3333333333334,138 L593.3333333333334,543" stroke="#cfdbdf" stroke-width="2" fill="none"/><text x="593.3333333333334" y="583" text-anchor="middle" fill="#536978" font-size="28" font-weight="400">40%</text><path d="M726.6666666666666,138 L726.6666666666666,543" stroke="#cfdbdf" stroke-width="2" fill="none"/><text x="726.6666666666666" y="583" text-anchor="middle" fill="#536978" font-size="28" font-weight="400">50%</text><path d="M860.0,138 L860.0,543" stroke="#cfdbdf" stroke-width="2" fill="none"/><text x="860.0" y="583" text-anchor="middle" fill="#536978" font-size="28" font-weight="400">60%</text><text x="60" y="174" text-anchor="start" fill="#102c41" font-size="34" font-weight="700">Problem statement</text><rect class="bar" x="60" y="196" width="18.666666666666668" height="38" fill="#b6c5ce"/><text x="94.66666666666667" y="227" text-anchor="start" fill="#102c41" font-size="36" font-weight="700">1.4%</text><rect class="bar" x="60" y="252" width="17.333333333333332" height="38" fill="#006e65"/><text x="93.33333333333333" y="283" text-anchor="start" fill="#102c41" font-size="36" font-weight="700">1.3%</text><text x="60" y="379" text-anchor="start" fill="#102c41" font-size="34" font-weight="700">Hints</text><rect class="bar" x="60" y="401" width="742.6666666666666" height="38" fill="#b6c5ce"/><text x="818.6666666666666" y="432" text-anchor="start" fill="#102c41" font-size="36" font-weight="700">55.7%</text><rect class="bar" x="60" y="457" width="672.0" height="38" fill="#006e65"/><text x="748.0" y="488" text-anchor="start" fill="#102c41" font-size="36" font-weight="700">50.4%</text><text x="0" y="35" text-anchor="start" fill="#102c41" font-size="39" font-weight="700">Share of texts shorter than 50 characters</text><rect class="bar" x="0" y="75" width="35" height="25" fill="#b6c5ce"/><text x="50" y="98" text-anchor="start" fill="#102c41" font-size="34" font-weight="400">Candidates (396,124)</text><rect class="bar" x="410" y="75" width="35" height="25" fill="#006e65"/><text x="460" y="98" text-anchor="start" fill="#102c41" font-size="34" font-weight="400">Exported tasks (260,639)</text></svg><div class="sep" style="font-size:33px"><div class="tag">Median length</div><br><div class="num"><b>131 words</b></div>Problem statement<br><br><div class="num">7 words</div>Hint</div></div><div class="strip">Use the issue title and body as the query. Hints are optional.</div></main><footer><span>Final report, Fig. 2.4</span><b>09 / 29</b></footer><template>The gap is visible in both populations. Even after assembly, only 1.3% of problem descriptions are very short, compared with 50.4% of hints. A system that required long hints would be hard to use on many issues. Length measures available text, but it cannot tell us whether a hint improves ranking. A fair test would compare the same issues with and without hints. The patches also look fairly focused. The median patch touches two files and four separate change regions, adds 20 lines and removes five. That leads to a more precise question about where to search.
+
+Transition — How do we use the patch to identify the functions that changed?</template></section>
+<section class="slide"><header><span>Part 2 · Data Collection and EDA</span><span>Step 5</span></header><h1 style="font-size:71px">How do changed lines become function labels?</h1><main><p>An <b>abstract syntax tree (AST)</b> links removed lines to existing functions.</p><div class="grid" style="grid-template-columns:0.76fr 1.24fr;gap:45px"><div><div class="tag">EasyDict · PR #47</div><pre style="font:34px/1.55 Consolas;background:#f2f6f6;padding:28px 22px"><span class="warn">− delattr(self, k)</span>
+<b>+ if hasattr(self, k):
++     delattr(self, k)</b></pre></div><table><tr class=""><th>Term</th><th>Meaning</th><th>EasyDict</th></tr><tr class="hi"><td>Target</td><td>Mapped change</td><td><code>pop()</code></td></tr><tr class=""><td>Negative candidate</td><td>No mapped change</td><td><code>update()</code></td></tr><tr class=""><td>Negative pool</td><td>Eligible alternatives</td><td>3 methods</td></tr></table></div><div class="strip"><b>One training pair</b> &nbsp; Issue #46 → <code>EasyDict.pop()</code></div></main><footer><span>EasyDict #46 · PR #47 · Step 5</span><b>10 / 29</b></footer><template>The minus sign shows the line the fix removed. It tried to delete a key even when the key was missing. The new code checks first. We locate the removed line inside the original pop method, so pop becomes the target for issue #46. We can compare it with another method, such as update. We call update a negative candidate because we found no mapped change there. The three eligible alternatives together form the negative pool. A developer might still need to inspect one of them.
+
+A new function is absent from the original code. If a change only adds lines inside an existing function, this rule cannot label it from those additions alone. This is one way a relevant function can be missing from our labels.
+
+The pool contains update, __init__ and __setattr__.
+
+Transition — EasyDict gives us one target and three alternatives. How many choices do we see across the dataset?</template></section>
+<section class="slide"><header><span>Part 2 · Data Collection and EDA</span><span>Step 5 · EDA of function mining</span></header><h1 style="font-size:68px">How large is the function search space?</h1><main><p><b>Step 5 mined 893,467 pairs from 131,895 tasks.</b> Each chart has its own scale.</p><svg class="chart" viewBox="0 0 1720 451" role="img" aria-label="Median, mean and 90th percentile for modified functions per task and negative candidates per pair, on separate scales"><text x="0" y="45" fill="#102c41" font-size="41" font-weight="650" text-anchor="start">Changed functions per task</text><path d="M238.0 85v293" stroke="#dbe5e7" stroke-width="2"/><text x="238.0" y="422" fill="#496275" font-size="28" font-weight="400" text-anchor="middle">0</text><path d="M329.0 85v293" stroke="#dbe5e7" stroke-width="2"/><text x="329.0" y="422" fill="#496275" font-size="28" font-weight="400" text-anchor="middle">2</text><path d="M420.0 85v293" stroke="#dbe5e7" stroke-width="2"/><text x="420.0" y="422" fill="#496275" font-size="28" font-weight="400" text-anchor="middle">4</text><path d="M511.0 85v293" stroke="#dbe5e7" stroke-width="2"/><text x="511.0" y="422" fill="#496275" font-size="28" font-weight="400" text-anchor="middle">6</text><path d="M602.0 85v293" stroke="#dbe5e7" stroke-width="2"/><text x="602.0" y="422" fill="#496275" font-size="28" font-weight="400" text-anchor="middle">8</text><path d="M693.0 85v293" stroke="#dbe5e7" stroke-width="2"/><text x="693.0" y="422" fill="#496275" font-size="28" font-weight="400" text-anchor="middle">10</text><text x="0" y="143" fill="#006e65" font-size="31" font-weight="700" text-anchor="start">Median</text><rect class="bar" x="238" y="109" width="91.0" height="46" fill="#006e65"/><text x="819" y="144" fill="#006e65" font-size="36" font-weight="700" text-anchor="end">2</text><text x="0" y="243" fill="#35566e" font-size="31" font-weight="450" text-anchor="start">Mean</text><rect class="bar" x="238" y="209" width="309.4" height="46" fill="#35566e"/><text x="819" y="244" fill="#35566e" font-size="36" font-weight="700" text-anchor="end">6.8</text><text x="0" y="343" fill="#35566e" font-size="31" font-weight="450" text-anchor="start">90th percentile</text><rect class="bar" x="238" y="309" width="455.0" height="46" fill="#35566e"/><text x="819" y="344" fill="#35566e" font-size="36" font-weight="700" text-anchor="end">10</text><text x="900" y="45" fill="#102c41" font-size="41" font-weight="650" text-anchor="start">Negative candidates per pair</text><path d="M1138.0 85v293" stroke="#dbe5e7" stroke-width="2"/><text x="1138.0" y="422" fill="#496275" font-size="28" font-weight="400" text-anchor="middle">0</text><path d="M1289.6666666666667 85v293" stroke="#dbe5e7" stroke-width="2"/><text x="1289.6666666666667" y="422" fill="#496275" font-size="28" font-weight="400" text-anchor="middle">3,000</text><path d="M1441.3333333333333 85v293" stroke="#dbe5e7" stroke-width="2"/><text x="1441.3333333333333" y="422" fill="#496275" font-size="28" font-weight="400" text-anchor="middle">6,000</text><path d="M1593.0 85v293" stroke="#dbe5e7" stroke-width="2"/><text x="1593.0" y="422" fill="#496275" font-size="28" font-weight="400" text-anchor="middle">9,000</text><text x="900" y="143" fill="#006e65" font-size="31" font-weight="700" text-anchor="start">Median</text><rect class="bar" x="1138" y="109" width="54.95388888888889" height="46" fill="#006e65"/><text x="1719" y="144" fill="#006e65" font-size="36" font-weight="700" text-anchor="end">1,087</text><text x="900" y="243" fill="#35566e" font-size="31" font-weight="450" text-anchor="start">Mean</text><rect class="bar" x="1138" y="209" width="213.14222222222222" height="46" fill="#35566e"/><text x="1719" y="244" fill="#35566e" font-size="36" font-weight="700" text-anchor="end">4,216</text><text x="900" y="343" fill="#35566e" font-size="31" font-weight="450" text-anchor="start">90th percentile</text><rect class="bar" x="1138" y="309" width="446.60777777777776" height="46" fill="#35566e"/><text x="1719" y="344" fill="#35566e" font-size="36" font-weight="700" text-anchor="end">8,834</text></svg><div class="strip">99th percentile · <b>56,981 negative candidates per pair</b>.</div></main><footer><span>Final report, Fig. 2.5</span><b>11 / 29</b></footer><template>The charts summarize two different populations. A typical task has two changed functions, and a typical pair has 1,087 negative candidates. The mean number of targets per task is higher at 6.8. Some unusually broad fixes generate many more pairs. That explains why a query can legitimately occur several times. The other distribution describes the number of negative candidates attached to each pair. The median is already above one thousand. At the 90th percentile, a pair has 8,834 candidates. The two medians summarize different populations. We cannot assume they describe the same issue. Together they explain why we preserve multiple targets and select a manageable set of competing functions.
+
+Transition — If we can only keep a few alternatives, which ones would teach the model the most?</template></section>
+<section class="slide"><header><span>Part 2 · Data Collection and EDA</span><span>Step 6 · Hard-negative mining</span></header><h1 style="font-size:71px">How do we choose alternatives for training?</h1><main><p><b>CodeRankEmbed</b> ranks functions by similarity to the issue.</p><div class="tag">EasyDict #46 · Rank 0 is best</div><table><tr class=""><th>Method</th><th>Score</th><th>Rank</th></tr><tr class="hi"><td><code>pop()</code> · Target</td><td>383.00</td><td>0</td></tr><tr class=""><td><code>__init__()</code></td><td>192.25</td><td>1</td></tr><tr class=""><td><code>update()</code></td><td>151.00</td><td>2</td></tr><tr class=""><td><code>__setattr__()</code></td><td>105.50</td><td>3</td></tr></table><div class="strip">Keep the target and up to <b>50 top alternatives</b>.</div><small>Step 6 · 890,725 scored pairs across 131,887 tasks</small></main><footer><span>EasyDict #46 · PR #47 · Step 6</span><b>12 / 29</b></footer><template>The patch already told us which function changed. The scorer tells us how closely each candidate matches the issue. The top alternative here is the initializer. We call a highly ranked alternative a hard negative because the model may confuse it with the target. The numbers are similarity scores from the mining step. They are neither probabilities nor held-out evaluation results.
+
+The next filter starts with the 890,725 scored pairs. We have separate totals for mining and scoring, but no matched audit of the missing records. We should not count that gap as a Step 7 rejection.
+
+Step 6 records 2,742 fewer pairs and eight fewer tasks than Step 5. The counts alone cannot explain the gap.
+
+Transition — If a close alternative might actually help a developer, should we train against it?</template></section>
+<section class="slide"><header><span>Part 2 · Data Collection and EDA</span><span>Step 7</span></header><h1 style="font-size:71px">Which candidates pass the quality filter?</h1><main><div class="grid"><div><div class="tag">Target rank</div><div class="num">0–10</div>Keep highly ranked targets</div><div class="sep"><div class="tag">Negative rank</div><div class="num">3–25</div>Keep challenging alternatives</div></div><div class="tag">EasyDict #46 · Inclusive rank windows</div><div class="row ranks"><div class=""><code>pop()</code><span>0</span>Target</div><div class="skip"><code>__init__()</code><span>1</span>Skip</div><div class="skip"><code>update()</code><span>2</span>Skip</div><div class=""><code>__setattr__()</code><span>3</span>Keep</div></div><div class="strip"><b>Pair retained.</b> At least one eligible negative remains.</div></main><footer><span>EasyDict #46 · PR #47 · Step 7</span><b>13 / 29</b></footer><template>The two windows answer different questions. First, does the target qualify? Yes, pop ranked zero. Second, which alternatives qualify? We skip ranks one and two because the closest alternatives may be useful functions themselves. Rank three is the first eligible alternative. This leaves one comparison, so the pair passes. The cutoffs are heuristics and equal scores can share a rank.
+
+Keeping targets near the top favors examples the scorer already recognizes. We need a controlled test to find out whether these cutoffs help learning.
+
+The upper limit of 25 drops alternatives that may be too easy.
+
+Transition — Across the whole dataset, which rule removed the most pairs?</template></section>
+<section class="slide"><header><span>Part 2 · Data Collection and EDA</span><span>Step 7 · EDA of eligibility checks</span></header><h1 style="font-size:66px">The target cutoff accounts for almost all removals</h1><main><p><b>24.3%</b> pass the target cutoff. Of those, <b>1.1%</b> lack an eligible negative.</p><svg class="chart" viewBox="0 0 1720 525" role="img"><path d="M435.0,10 L435.0,470" stroke="#cfdbdf" stroke-width="2" fill="none"/><text x="435.0" y="510" text-anchor="middle" fill="#536978" font-size="28" font-weight="400">0</text><path d="M778.3333333333333,10 L778.3333333333333,470" stroke="#cfdbdf" stroke-width="2" fill="none"/><text x="778.3333333333333" y="510" text-anchor="middle" fill="#536978" font-size="28" font-weight="400">300,000</text><path d="M1121.6666666666665,10 L1121.6666666666665,470" stroke="#cfdbdf" stroke-width="2" fill="none"/><text x="1121.6666666666665" y="510" text-anchor="middle" fill="#536978" font-size="28" font-weight="400">600,000</text><path d="M1465.0,10 L1465.0,470" stroke="#cfdbdf" stroke-width="2" fill="none"/><text x="1465.0" y="510" text-anchor="middle" fill="#536978" font-size="28" font-weight="400">900,000</text><text x="0" y="80" text-anchor="start" fill="#102c41" font-size="35" font-weight="400">All scored pairs</text><rect class="bar" x="435" y="35" width="1019.3852777777778" height="64" fill="#102c41"/><text x="1473.385277777778" y="80" text-anchor="start" fill="#102c41" font-size="37" font-weight="700">890,725</text><text x="0" y="243" text-anchor="start" fill="#102c41" font-size="35" font-weight="400">Target rank 0–10</text><rect class="bar" x="435" y="198" width="248.11784444444444" height="64" fill="#006e65"/><text x="702.1178444444445" y="243" text-anchor="start" fill="#102c41" font-size="37" font-weight="700">216,802</text><text x="0" y="406" text-anchor="start" fill="#102c41" font-size="35" font-weight="400">At least one negative</text><rect class="bar" x="435" y="361" width="245.47074444444445" height="64" fill="#006e65"/><text x="699.4707444444444" y="406" text-anchor="start" fill="#102c41" font-size="37" font-weight="700">214,489</text><text x="941" y="186" text-anchor="start" fill="#995200" font-size="33" font-weight="700">673,923 removed by target rank</text><path d="M876 230h20v163h-20" fill="none" stroke="#995200" stroke-width="4"/><text x="930" y="324" font-size="36" font-weight="700" fill="#995200">2,313 more removed</text></svg><div class="strip"><b>Selection bias</b> &nbsp; Filtering favors highly ranked targets. The rank shift alone cannot show learning gains.</div></main><footer><span>Final report, Fig. 2.7 · Intermediate counts derived</span><b>14 / 29</b></footer><template>Start at the bottom and work backward. The report gives 214,489 retained pairs and 2,313 additional failures among targets already inside the cutoff. Adding those gives 216,802 pairs that passed the target check. Subtracting from 890,725 gives 673,923 removed by the first rule. The two percentages on screen use different denominators. The positive cutoff matters most for dataset size. That makes it the first parameter I would vary in a follow-up experiment. We have not established that rank 10 gives the best model.
+
+Transition — Which kinds of fixes are most likely to pass the target cutoff?</template></section>
+<section class="slide"><header><span>Part 2 · Data Collection and EDA</span><span>Step 6 · Task size</span></header><h1 style="font-size:65px">Pairs from broader fixes pass the cutoff less often</h1><main><div class="tag">Share of scored pairs with target rank 0–10</div><div class="rates"><div class="rateaxis"><span>0%</span><span>20%</span><span>40%</span><span>60%</span><span>80%</span><span>100%</span></div><div class="rate"><strong>1 pair per task</strong><div><i class="bar" style="width:67.3%"></i></div><b>67.3%</b></div><div class="rate"><strong>More than 50 pairs per task</strong><div><i class="bar" style="width:7.6%"></i></div><b>7.6%</b></div></div><div class="strip">Evaluate small and large fixes separately.</div></main><footer><span>Final report §2.5 · e3ae48b</span><b>15 / 29</b></footer><template>How often does a changed function rank near the top? These two groups show the ends of the task-size distribution. Among pairs from single-pair tasks, 67.3% have a target at rank zero through ten. For tasks with over fifty pairs, that share falls to 7.6%. The denominator in each group is pairs. A broad fix may still retain some targets. This comparison uses the mining model before the negative check. It suggests the cutoff can leave us with an incomplete picture of broad fixes.
+
+Transition — Does it also matter whether the report tells us where to look?</template></section>
+<section class="slide"><header><span>Part 2 · Data Collection and EDA</span><span>Step 6 · Issue wording</span></header><h1 style="font-size:65px">Naming the file or function is a strong clue</h1><main><div class="tag">Share of scored pairs with target rank 0–10</div><div class="rates"><div class="rateaxis"><span>0%</span><span>20%</span><span>40%</span><span>60%</span><span>80%</span><span>100%</span></div><div class="rate"><strong>Neither name appears</strong><div><i class="bar" style="width:18.3%"></i></div><b>18.3%</b></div><div class="rate"><strong>File name appears</strong><div><i class="bar" style="width:54.7%"></i></div><b>54.7%</b></div><div class="rate"><strong>Function name only</strong><div><i class="bar" style="width:65.6%"></i></div><b>65.6%</b></div></div><div class="strip">Compare retrieval methods with and without naming clues.</div></main><footer><span>Final report §2.5 · e3ae48b</span><b>16 / 29</b></footer><template>EasyDict issue #46 names pop. How much does a clue like that matter? We check whether the query includes the target file or function name. The string-matching rule counts a file match first when both appear. These are shares of scored pairs in each group, before checking the negatives. Differences in wording and issue difficulty may go together. The chart shows an association. To see whether a ranker can handle symptoms alone, we should report performance for the group with neither clue.
+
+Transition — Now apply both rules. If we lose three quarters of the pairs, do we lose three quarters of the problems too?</template></section>
+<section class="slide"><header><span>Part 2 · Data Collection and EDA</span><span>Steps 6–7 · EDA of coverage</span></header><h1 style="font-size:60px">Most tasks survive filtering</h1><main><p>The average falls from <b>6.75 to 2.29 pairs per task</b>.</p><svg class="chart" viewBox="0 0 1720 403" role="img"><path d="M340.0,68 L340.0,355" stroke="#cfdbdf" stroke-width="2" fill="none"/><text x="340.0" y="395" text-anchor="middle" fill="#536978" font-size="28" font-weight="400">0%</text><path d="M522.5,68 L522.5,355" stroke="#cfdbdf" stroke-width="2" fill="none"/><text x="522.5" y="395" text-anchor="middle" fill="#536978" font-size="28" font-weight="400">25%</text><path d="M705.0,68 L705.0,355" stroke="#cfdbdf" stroke-width="2" fill="none"/><text x="705.0" y="395" text-anchor="middle" fill="#536978" font-size="28" font-weight="400">50%</text><path d="M887.5,68 L887.5,355" stroke="#cfdbdf" stroke-width="2" fill="none"/><text x="887.5" y="395" text-anchor="middle" fill="#536978" font-size="28" font-weight="400">75%</text><path d="M1070.0,68 L1070.0,355" stroke="#cfdbdf" stroke-width="2" fill="none"/><text x="1070.0" y="395" text-anchor="middle" fill="#536978" font-size="28" font-weight="400">100%</text><text x="702" y="36" text-anchor="middle" fill="#102c41" font-size="30" font-weight="700">Retained</text><text x="1450" y="36" text-anchor="end" fill="#102c41" font-size="30" font-weight="700">Before</text><text x="1690" y="36" text-anchor="end" fill="#102c41" font-size="30" font-weight="700">After</text><text x="0" y="128" text-anchor="start" fill="#102c41" font-size="32" font-weight="400">Issue–function pairs</text><rect class="bar" x="340" y="93" width="730" height="46" fill="#e7eeee"/><rect class="bar" x="340" y="93" width="175.93" height="46" fill="#006e65"/><text x="1100" y="129" text-anchor="start" fill="#006e65" font-size="38" font-weight="700">24.1%</text><text x="1450" y="128" text-anchor="end" fill="#102c41" font-size="37" font-weight="400">890,725</text><text x="1690" y="128" text-anchor="end" fill="#102c41" font-size="37" font-weight="400">214,489</text><text x="0" y="226" text-anchor="start" fill="#102c41" font-size="32" font-weight="400">Distinct tasks</text><rect class="bar" x="340" y="191" width="730" height="46" fill="#e7eeee"/><rect class="bar" x="340" y="191" width="519.03" height="46" fill="#006e65"/><text x="1100" y="227" text-anchor="start" fill="#006e65" font-size="38" font-weight="700">71.1%</text><text x="1450" y="226" text-anchor="end" fill="#102c41" font-size="37" font-weight="400">131,887</text><text x="1690" y="226" text-anchor="end" fill="#102c41" font-size="37" font-weight="400">93,755</text><text x="0" y="324" text-anchor="start" fill="#102c41" font-size="32" font-weight="400">Repositories</text><rect class="bar" x="340" y="289" width="730" height="46" fill="#e7eeee"/><rect class="bar" x="340" y="289" width="694.2299999999999" height="46" fill="#006e65"/><text x="1100" y="325" text-anchor="start" fill="#006e65" font-size="38" font-weight="700">95.1%</text><text x="1450" y="324" text-anchor="end" fill="#102c41" font-size="37" font-weight="400">4,548</text><text x="1690" y="324" text-anchor="end" fill="#102c41" font-size="37" font-weight="400">4,323</text></svg><div class="strip">A task survives if at least one target remains.</div></main><footer><span>Final report, Table 2.1 · EDA outputs, cell 4</span><b>17 / 29</b></footer><template>Each bar uses its own Step 6 total. For example, 4,323 contributing repositories divided by 4,548 gives 95.1%. We exclude empty outputs from both counts. The contrast between pairs and tasks matters. The model still sees many different problems, but it sees fewer target functions associated with them. That could reduce noisy labels, or it could discard useful parts of complex fixes. The chart measures coverage. We need a separate experiment to judge the effect on learning.
+
+Transition — Keeping most contributing projects sounds encouraging. Do those projects contribute similar amounts of data?</template></section>
+<section class="slide"><header><span>Part 2 · Data Collection and EDA</span><span>Steps 6–7 · Repository imbalance</span></header><h1 style="font-size:60px">Large repositories can yield very different training sets</h1><main><p>Across 7,661 repositories, including empty results &nbsp; · &nbsp; <b>Median 2</b> &nbsp; · &nbsp; <b>Mean 28</b> filtered pairs</p><style>.repo td,.repo th{text-align:right;padding:14px 18px}.repo td:first-child,.repo th:first-child{text-align:left}</style><table class="repo"><tr><th>Repository</th><th>Scored pairs</th><th>Filtered pairs</th><th>Retained</th><th style="width:410px">24.1% overall ↓</th></tr><tr class=""><td><code>plotly.py</code></td><td>15,589</td><td>288</td><td><b>1.8%</b></td><td><div class="track"><i class="bar" style="width:7.2%"></i></div></td></tr><tr class="hi"><td><code>pulumi-cloudflare</code></td><td>12,529</td><td>24</td><td><b>0.2%</b></td><td><div class="track"><i class="bar" style="width:0.8%"></i></div></td></tr><tr class="hi"><td><code>modin</code></td><td>9,737</td><td>1,951</td><td><b>20.0%</b></td><td><div class="track"><i class="bar" style="width:80.0%"></i></div></td></tr></table><div class="row"><small>Three of the five largest contributors by scored pairs</small><small>Bar scale 0–25%</small></div><p><b>modin</b> kept 1,951 pairs. <code>pulumi-cloudflare</code> kept 24 despite starting with more.</p></main><footer><span>EDA report, pp. 6–9 · EDA outputs, cells 9–12</span><b>18 / 29</b></footer><template>The reported distribution includes 7,661 repositories, including those with zero pairs. That is why its average differs from an average over only the contributing repositories on Slide 17. Look at modin and pulumi-cloudflare. Modin starts with fewer pairs but retains 1,951 compared with 24. These projects illustrate variation. They do not establish a causal relationship between size and retention. When we split by repository, we should check the size mix and report results both per task and averaged across projects.
+
+Dividing the same 214,489 filtered pairs by the 4,323 contributing repositories gives a mean of 49.6. The larger denominator includes projects with zero pairs. The mining audit covers 7,661 repositories, while discovery identified 7,766. The aggregate counts do not establish the reason for this difference.
+
+The two other examples are pulumi-grafana (13,524 scored, 109 retained) and pulumi-snowflake (9,585 scored, 103 retained).
+
+Transition — Even a balanced split can give a misleading result if we misunderstand the labels or repeated queries.</template></section>
+<section class="slide"><header><span>Part 2 · Data Collection and EDA</span><span>Steps 5–7 · Data quality</span></header><h1 style="font-size:71px">What did the label audit actually verify?</h1><main><table><tr class=""><th>Count</th><th>Audit finding</th></tr><tr class=""><td><b class="num">0</b></td><td>Targets in their own negative pools across Steps 5–7</td></tr><tr class=""><td><b class="num">122,353</b></td><td>Extra occurrences of identical queries after filtering</td></tr><tr class=""><td><b class="num">3,839</b></td><td>Repeated target-code occurrences after filtering</td></tr></table><div class="strip">Split by repository. Keep task rows together. Check query and code overlap.</div></main><footer><span>EDA outputs, cell 38 · EDA report, pp. 18–20</span><b>19 / 29</b></footer><template>The automated check compares target identities. It cannot determine which unchanged functions are useful to a developer. No manual relevance audit was reported for this snapshot. The repeated query count measures extra occurrences within repository-level processing, not the number of duplicated tasks. In the hypothetical two-target example, two rows already share one issue. A random row split could put one in training and the other in testing. We should split entire repositories and explicitly check overlap in task identifiers, queries and code.
+
+For instance, an unchanged method like __setattr__ may still help a developer diagnose the EasyDict bug.
+
+Transition — We have 214,489 filtered pairs across 93,755 tasks in 4,323 contributing repositories. How can we use them to rank functions for a new issue?</template></section>
+<section class="slide"><header><span>Part 3 · Methodology</span><span>Final report §3.1</span></header><h1 style="font-size:71px">Retrieval Framework</h1><main><h2>Every method searches the same pre-fix code.</h2><div class="pathway"><div class="rule"><div class="tag">01</div><h2>Build the pool</h2><p>Extract eligible functions.</p></div><span class="arrow">→</span><div class="rule"><div class="tag">02</div><h2>Score</h2><p>Compare each function with the issue.</p></div><span class="arrow">→</span><div class="rule"><div class="tag">03</div><h2>Rank</h2><p>Return names and paths in score order.</p></div></div><div class="strip">The historical patch supplies labels for evaluation.</div></main><footer><span>Final report §3.1</span><b>20 / 29</b></footer><template>The function pool defines what a method can find. If a parser missed a method or the fix created a new one, no ranker can recover it from this pool. Keeping the revision and extraction rules fixed lets us compare how the scoring rules behave.
+
+Transition — The simplest scoring rule looks for words the report and code share.</template></section>
+<section class="slide"><header><span>Part 3 · Methodology</span><span>Final report §3.2</span></header><h1 style="font-size:71px">BM25 Lexical Retrieval</h1><main><h2>Which words appear in both the issue and the code?</h2><div class="match"><div class="tag">Issue #46</div><code><mark>pop</mark>(k, d) fails … raises AttributeError</code><div class="tag">Candidate</div><code>EasyDict.<mark>pop</mark>(self, k, d=None)</code><div class="tag">Symptom only</div><p>“The app crashes when no theme is set.”</p></div><div class="strip">Rare matching terms carry more weight. The symptom alone gives no exact match for <code>pop</code>.</div></main><footer><span>Final report §3.2</span><b>21 / 29</b></footer><template>BM25 is our proposed lexical baseline. An identifier or exception can point to a useful function when it occurs in only a few candidates. Tokenization matters. For example, splitting a Python name at underscores lets a query match one part of the name. We would fix those choices before testing.
+
+BM25 also adjusts for document length and gives repeated terms diminishing returns.
+
+Transition — Can we compare the meaning of two descriptions even when their words differ?</template></section>
+<section class="slide"><header><span>Part 3 · Methodology</span><span>Final report §3.3</span></header><h1 style="font-size:71px">Pretrained Code Embeddings</h1><main><h2>A bi-encoder maps text and code into a shared vector space.</h2><div class="dual"><div class="routes"><div><strong>Issue</strong> → Text encoder → <b>Issue vector</b></div><div><strong>Code</strong> → Code encoder → <b>Function vectors</b></div></div><div class="arrow">↘<br>↗</div><div class="center"><h2>Cosine similarity</h2><p>Rank the closest matches first.</p></div></div><div class="strip">Reuse the function vectors for every query on the same snapshot.</div></main><footer><span>Final report §3.3</span><b>22 / 29</b></footer><template>A dense encoder might connect a missing theme setting to a missing dictionary key even when the wording differs. It encodes each side independently, so we can reuse the code vectors. We still need a held-out comparison to learn whether this helps. The mining model, the application checkpoint and this proposed baseline serve different roles.
+
+The pretrained baseline receives no further training on these pairs.
+
+Transition — How could we adapt that ranking to the examples we collected?</template></section>
+<section class="slide"><header><span>Part 3 · Methodology</span><span>Final report §3.4</span></header><h1 style="font-size:71px">Fine-Tuning and Reranking</h1><main><div class="grid"><div><div class="tag">Training · EasyDict #46</div><h2>Teach the encoder to prefer the target</h2><div class="order"><code>pop()</code><b> &gt; </b><code>__setattr__()</code></div><small>Desired score order for this issue</small></div><div class="sep"><div class="tag">Search · Optional reranking</div><h2>Retrieve a shortlist</h2><div class="arrow">↓</div><p>Score each shortlisted function together with the issue.</p><div class="arrow">↓</div><h2>Reorder the shortlist</h2></div></div><div class="strip">A reranker cannot recover a function missing from the shortlist.</div></main><footer><span>Final report §3.4</span><b>23 / 29</b></footer><template>For EasyDict issue #46, the training objective favors pop over __setattr__. We must exclude other known targets for the same issue from negatives. A second model could then examine a small set of candidates in more detail. These are proposed comparisons. The preparation scripts alone do not establish a performance gain.
+
+Transition — How do we test these methods without exposing the answers during training?</template></section>
+<section class="slide"><header><span>Part 4 · Experiments and Evaluation</span><span>Evaluation plan</span></header><h1 style="font-size:71px">Evaluation Protocol</h1><main><h2>Split whole repositories before filtering or tuning.</h2><div class="pathway"><div class="rule"><div class="tag">01</div><h2>Training</h2><p>Fit the model.</p></div><span class="arrow">→</span><div class="rule"><div class="tag">02</div><h2>Validation</h2><p>Choose settings on separate projects.</p></div><span class="arrow">→</span><div class="rule"><div class="tag">03</div><h2>Test</h2><p>Compare models on the same unseen projects.</p></div></div><div class="strip">Audit shared identifiers, repeated queries and copied code across splits.</div></main><footer><span>Final report §5.1</span><b>24 / 29</b></footer><template>A random pair split could put the same multi-function issue in both training and test. Even a task split can expose project conventions. We will record repository and task IDs, the seed and data versions. Each method gets the same pre-fix snapshot, candidates and labels. We will account separately for tasks with no eligible target.
+
+Transition — What should count as success when a fix changes several functions?</template></section>
+<section class="slide"><header><span>Part 4 · Experiments and Evaluation</span><span>Evaluation plan</span></header><h1 style="font-size:71px">Ranking Metrics</h1><main><div class="tag">Illustrative ranking · Targets at positions 2 and 8</div><div class="places"><span class="">1</span><span class="hit">2 ✓</span><span class="">3</span><span class="">4</span><span class="">5</span><span class="">6</span><span class="">7</span><span class="hit">8 ✓</span><span class="">9</span><span class="">10</span></div><table><tr class=""><th>Metric</th><th>Calculation</th><th>This query</th></tr><tr class=""><td>Reciprocal rank</td><td>1 ÷ 2</td><td><b>0.50</b></td></tr><tr class=""><td>Recall@5</td><td>1 of 2 targets</td><td><b>50%</b></td></tr><tr class=""><td>Recall@10</td><td>2 of 2 targets</td><td><b>100%</b></td></tr><tr class=""><td>All-positive coverage@10</td><td>Both targets found</td><td><b>Yes</b></td></tr></table><p><b>MRR</b> averages reciprocal rank across queries. Evaluation positions start at 1.</p></main><footer><span>Final report §5.2</span><b>25 / 29</b></footer><template>These numbers describe one invented ranking. For the full evaluation, we average each measure across eligible queries. A method can score well on the first hit while missing a second function. If the second target fell to position eleven, reciprocal rank would stay the same, recall at ten would halve and full coverage would fall to zero for this issue.
+
+Mining ranks start at zero. For this evaluation, the first result is position one.
+
+Transition — Which methods will we compare under these rules?</template></section>
+<section class="slide"><header><span>Part 4 · Experiments and Evaluation</span><span>Evaluation plan</span></header><h1 style="font-size:71px">Comparison of Ranking Methods</h1><main><div class="tag">Planned comparison · Same issues and candidates</div><table><tr class=""><th>Method</th><th>What we test</th></tr><tr class=""><td>BM25</td><td>How far can shared words take us?</td></tr><tr class=""><td>Pretrained encoder</td><td>Does vector similarity help beyond keyword matching?</td></tr><tr class=""><td>Fine-tuned encoder</td><td>Does training on past fixes improve retrieval?</td></tr><tr class=""><td>Optional reranker</td><td>Does reordering a fixed shortlist help?</td></tr></table><div class="strip">Report first hit, recall and full coverage. Held-out scores are pending.</div></main><footer><span>Final report §5.3</span><b>26 / 29</b></footer><template>We will compare methods on identical query IDs. For each metric, we will report uncertainty, query counts and the range of candidate pool sizes. A reranker sees only a shortlist, so we will name its first-stage retriever and report the end-to-end result. The report has no completed comparison table yet.
+
+Transition — How can we separate the effect of filtering from the choice of test examples?</template></section>
+<section class="slide"><header><span>Part 4 · Experiments and Evaluation</span><span>Evaluation plan</span></header><h1 style="font-size:71px">Filtering and Label Ablations</h1><main><h2>Filtering shifts the median target rank from <b>95 to 2</b>. Does training improve?</h2><div class="row experiment"><div><strong>Same model</strong><p>Same settings</p></div><div class="arrow">↗<br>↘</div><div class="routes"><div><b>A</b> &nbsp; Train before Step 7</div><div><b>B</b> &nbsp; Train after Step 7</div></div><div class="arrow">↘<br>↗</div><div class="strip"><strong>Same unseen projects</strong><p>Fixed issues, candidates and labels</p></div></div><p>Reserve test issues before filtering. Record the training size for each run.</p></main><footer><span>Final report §5.4</span><b>27 / 29</b></footer><template>The same scorer helped select these pairs. A better median after selection tells us which examples survived. To test learning, we must keep difficult examples in the evaluation. In separate runs, vary negative selection and test how including test functions or asynchronous code changes label coverage. Also group results by issue completeness. Compare common eligible cases when extraction rules change.
+
+Transition — If a method misses a target, what should we inspect first?</template></section>
+<section class="slide"><header><span>Part 4 · Experiments and Evaluation</span><span>Evaluation plan</span></header><h1 style="font-size:71px">Error Analysis</h1><main><div><div class="topic"><h2>Extraction</h2><p>Was the target in the candidate pool?</p></div><div class="topic"><h2>Ranking</h2><p>Did different wording or a multi-function fix hide it?</p></div><div class="topic"><h2>Labels</h2><p>Did the patch miss useful code or include unrelated edits?</p></div></div><div class="strip">For EasyDict #46, how soon would a developer find <code>EasyDict.pop()</code>?</div></main><footer><span>Final report §5.5</span><b>28 / 29</b></footer><template>We will sample complete misses and partial hits across projects, issue lengths and patch sizes. Reviewers will compare the query, candidates, source and patch and record disagreements. Reviewing only positive labels cannot tell us how many useful functions are missing. We must also inspect unlabeled candidates. These are hypotheses to test, and the audit will determine how often each occurs.
+
+Transition — Let’s see how a developer would use the ranked list in a live search.</template></section>
+<section class="slide"><main style="height:100%;display:grid;place-items:center"><h1 style="font-size:126px;margin:0;text-align:center">Live Demonstration</h1></main><template></template></section>
+</div></div><aside hidden onclick="this.hidden=true"></aside><nav><button onclick="deck.move(-1)">←</button><button onclick="notes.hidden=!notes.hidden">Notes</button><button onclick="deck.full()">Full screen</button><button id="edit" onclick="deck.edit(!deck.editing)">Edit</button><button onclick="saveDeck()">Save</button><button onclick="deck.move(1)">→</button></nav><script>
+const $=s=>document.querySelector(s),stage=$('.deck-stage'),pages=[...stage.children],notes=$('aside');
+class SlidePresentation{
+ constructor(){
+ this.i=0;this.show(+location.hash.slice(1)-1||0);this.fit();
+ onresize=()=>this.fit();
+ onhashchange=()=>{let n=+location.hash.slice(1)-1||0;if(n!==this.i)this.show(n)};
+ onkeydown=e=>{
+ if(e.key==='Escape'){notes.hidden=true;this.edit(false);return}
+ if(this.editing||e.ctrlKey||e.metaKey||e.altKey)return;
+ if(e.target.closest('button')&&['Enter',' '].includes(e.key))return;
+ let k=e.key.toLowerCase();
+ if(['arrowright','arrowdown','pagedown',' '].includes(k))this.move(1);
+ if(['arrowleft','arrowup','pageup'].includes(k))this.move(-1);
+ if(k==='home')this.move(-pages.length);if(k==='end')this.move(pages.length);
+ if(k==='n')notes.hidden=!notes.hidden;
+ if(k==='f')this.full();if(k==='e')this.edit(true)
+ };
+ let x,last=0;
+ ontouchstart=e=>x=e.touches[0].clientX;
+ ontouchend=e=>{let dx=x-e.changedTouches[0].clientX;if(!this.editing&&Math.abs(dx)>50)this.move(dx<0?1:-1)};
+ onwheel=e=>{if(!this.editing&&notes.hidden&&Math.abs(e.deltaY)>16&&Date.now()-last>650){this.move(Math.sign(e.deltaY));last=Date.now()}};
+ let timer;onmousemove=()=>{$('nav').classList.add('show');clearTimeout(timer);timer=setTimeout(()=>$('nav').classList.remove('show'),1800)};
+ }
+ fit(){let r=Math.min(innerWidth/1920,innerHeight/1080);stage.style.transform='translate('+((innerWidth-1920*r)/2)+'px,'+((innerHeight-1080*r)/2)+'px) scale('+r+')'}
+ show(i){this.edit(false);this.i=Math.max(0,Math.min(pages.length-1,Math.trunc(i)));pages.forEach((s,j)=>s.classList.toggle('active',j===this.i));notes.scrollTop=0;notes.textContent=pages[this.i].querySelector('template').content.textContent}
+ move(n){this.show(this.i+n);location.hash=this.i+1}
+ full(){document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()}
+ edit(on){this.editing=on;pages[this.i].querySelector('h1').contentEditable=on;let m=pages[this.i].querySelector('main');m.contentEditable=on;$('#edit').textContent=on?'Done':'Edit';if(on)m.focus()}
+}
+const deck=new SlidePresentation();
+function saveDeck(){deck.edit(false);notes.hidden=true;let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['<!doctype html>'+document.documentElement.outerHTML],{type:'text/html'}));a.download='presentation.html';a.click()}
+</script></body></html>
