@@ -192,7 +192,7 @@ aside{font-size:clamp(17px,1.6vw,26px);line-height:1.45}
 .topic{display:grid;grid-template-columns:550px auto;gap:55px;align-items:center;padding:32px 0;border-top:2px solid #bdcecf}
 .topic h2{color:var(--teal);font-size:44px}
 .topic p{font-size:37px}
-.agenda{display:grid;grid-template-columns:120px 1fr;align-items:center;border-top:2px solid var(--line);padding:25px 0}
+.agenda{display:grid;grid-template-columns:120px 1fr 1.08fr;gap:24px;align-items:center;border-top:2px solid var(--line);padding:25px 0}
 .agenda h2{font-size:52px}
 .agenda small{text-align:right}
 .agenda b{font:52px Consolas}
@@ -214,7 +214,7 @@ aside{font-size:clamp(17px,1.6vw,26px);line-height:1.45}
 .pipeline5 .terms{display:grid;grid-template-columns: .8fr 1.25fr 1fr;background:var(--tint);padding:25px 35px;gap:34px;font-size:34px}
 .pipeline5 .terms div+div{border-left:2px solid #aacdc4;padding-left:34px}
 </style><style>
-.slide:nth-child(2) .agenda small{font-size:36px;font-weight:600;color:var(--teal)}
+.slide:nth-child(2) .agenda small{font:28px/1.3 'Segoe UI',Arial,sans-serif;font-weight:400;color:#465e70;text-align:right}
 .slide:nth-child(8) td{padding:13px 16px}
 .slide:nth-child(8) .strip,.slide:nth-child(12) .strip,.slide:nth-child(14) .strip{font-size:33px;padding:18px 27px}
 .slide:nth-child(10) .sep>div{padding:12px 0!important}
@@ -316,12 +316,12 @@ mark{color:#005d54;background:#bee9db;border-bottom:5px solid var(--teal);paddin
 .pipe5-main{height:711px;justify-content:center;gap:0}
 .pipe5-svg{width:100%;height:auto;display:block}
 
-.s6-main{height:711px;justify-content:space-evenly;gap:32px}
+.s6-main{height:711px;justify-content:space-between;gap:26px}
 .s6-grid{display:flex;flex-direction:column;border:2px solid var(--line);border-radius:10px;overflow:hidden;background:#fff}
-.s6-row{display:grid;grid-template-columns:245px 1.12fr 1.2fr 1fr;align-items:stretch;border-top:1.5px solid #dbe6e7}
+.s6-row{display:grid;grid-template-columns:245px 1.12fr 1.2fr 1.06fr;align-items:stretch;border-top:1.5px solid #dbe6e7}
 .s6-row.s6-head{background:var(--navy);color:#fff;border-top:none;font:bold 20px/1.2 Consolas,monospace;text-transform:uppercase;letter-spacing:1.2px}
-.s6-row.s6-head>div{padding:18px 26px}
-.s6-row>div{padding:30px 26px;display:flex;flex-direction:column;justify-content:center;gap:8px}
+.s6-row.s6-head>div{padding:17px 26px}
+.s6-row>div{padding:26px 26px;display:flex;flex-direction:column;justify-content:center;gap:7px}
 .s6-row:not(.s6-head)>div+div{border-left:1.5px solid #e6efef}
 .s6-stage{background:#f7fbfa}
 .s6-stage strong{font:700 28px/1.2 'Segoe UI',Arial,sans-serif;color:var(--navy)}
@@ -329,30 +329,68 @@ mark{color:#005d54;background:#bee9db;border-bottom:5px solid var(--teal);paddin
 .s6-cell-sub{font:22px/1.35 'Segoe UI',Arial,sans-serif;color:#4f6676}
 .s6-cell-sub code{font:20px Consolas,monospace;color:var(--teal);background:#eff6f5;padding:1px 6px;border-radius:3px}
 .s6-shape-num{font:700 28px/1.2 Consolas,monospace;color:var(--teal)}
-.s6-chain{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;gap:20px;align-items:center}
-.s6-node{background:#f5f9f9;border:2px solid var(--line);border-top:5px solid var(--navy);border-radius:8px;padding:20px 26px;display:flex;flex-direction:column;gap:5px}
-.s6-node.s6-node-teal{background:#eef8f5;border-color:#9ac4b8;border-top-color:var(--teal)}
-.s6-node b{font:700 34px/1.15 Consolas,monospace;color:var(--navy)}
-.s6-node.s6-node-teal b{color:#00524b}
-.s6-node span{font:600 23px/1.25 'Segoe UI',Arial,sans-serif;color:#2f4858}
-.s6-node small{font:19px/1.25 Consolas,monospace;color:#5b7382}
-.s6-arrow{font:bold 38px/1 Consolas,monospace;color:var(--teal);text-align:center}
+.s6-attrition{display:grid;gap:12px;background:#f7fbfa;border:2px solid var(--line);border-radius:10px;padding:20px 26px}
+.s6-att-head{display:flex;justify-content:space-between;align-items:baseline;font:23px/1.25 'Segoe UI',Arial,sans-serif;color:var(--navy)}
+.s6-att-head b{font-family:Consolas,monospace;font-size:25px;color:var(--navy)}
+.s6-att-head span{font-size:20px;color:#536978}
+.s6-att-bar{display:flex;height:52px;width:100%;border-radius:6px;overflow:hidden;border:2px solid var(--line)}
+.s6-att-uniq{width:70.6%;background:var(--teal);color:#fff;font:bold 21px/48px Consolas,monospace;padding:0 18px;display:flex;justify-content:space-between;align-items:center}
+.s6-att-dupe{width:15.9%;background:#35566e;color:#fff;font:bold 19px/48px Consolas,monospace;text-align:center}
+.s6-att-drop{width:13.5%;background:var(--gold);color:var(--amber);font:bold 19px/48px Consolas,monospace;text-align:center;border-left:2px solid var(--amber)}
+.s6-att-legend{display:flex;justify-content:space-between;gap:24px;font:20px/1.3 'Segoe UI',Arial,sans-serif;color:#465e70}
+.s6-att-legend b{color:var(--navy)}
+.s6-att-legend .dot{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:7px;vertical-align:middle}
+
+/* === Added styles for Option A v2 upgrades === */
+.search-cue{display:grid;gap:8px;margin-top:4px;background:#f7fbfa;border:2px solid var(--line);border-radius:8px;padding:18px 22px}
+.cue-top{font:600 21px Consolas,monospace;color:var(--amber);background:var(--gold);border:1.5px solid #e0be8f;border-radius:5px;padding:9px 14px;text-align:center}
+.cue-arrow{text-align:center;font:bold 22px/1 Consolas,monospace;color:var(--teal)}
+.cue-arrow span{font:600 18px 'Segoe UI',Arial,sans-serif;color:#536978;margin-left:8px}
+.cue-grid{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+.cue-grid i{display:inline-block;width:28px;height:14px;border-radius:2px;background:#dbe6e7}
+.cue-grid i.hit{background:var(--teal)}
+.cue-cap{text-align:center;font:20px/1.25 'Segoe UI',Arial,sans-serif;color:#465e70}
+.cue-cap b{color:var(--navy);font-family:Consolas,monospace}
+
+.io-main{height:711px;justify-content:space-evenly;gap:28px}
+.io-diagram{display:grid;grid-template-columns:1fr 64px 1.05fr 64px 1.15fr;align-items:center;gap:0;margin-top:6px}
+.io-inputs{display:grid;gap:20px}
+.io-box{background:#fff;border:2px solid var(--line);border-top:5px solid var(--navy);border-radius:10px;padding:22px 26px;display:grid;gap:6px}
+.io-box.io-model{background:var(--tint);border-color:#9ac4b8;border-top:5px solid var(--teal);text-align:center;padding:34px 24px}
+.io-box.io-out{border-top:5px solid var(--teal);background:#f7fbfa}
+.io-box .io-num{font:bold 19px Consolas,monospace;letter-spacing:1.2px;text-transform:uppercase;color:var(--amber)}
+.io-box.io-model .io-num{color:var(--teal)}
+.io-box strong{font:normal 34px/1.15 Georgia,serif;color:var(--navy)}
+.io-box span{font:22px/1.35 'Segoe UI',Arial,sans-serif;color:#465e70}
+.io-arr{text-align:center;font:bold 42px/1 Consolas,monospace;color:var(--teal)}
+.io-ranks{display:grid;gap:8px;margin-top:6px}
+.io-rank{display:grid;grid-template-columns:46px 1fr;align-items:center;gap:10px;background:#fff;border:1.5px solid #dbe6e7;border-radius:5px;padding:7px 12px;font:21px Consolas,monospace;color:#465e70}
+.io-rank b{color:var(--teal);font-weight:700}
+.io-rank.top{background:#e6f6f0;border-color:var(--teal);color:var(--navy);font-weight:700}
+.scope-grid{display:grid;grid-template-columns:1fr 1fr;gap:28px}
+.scope-pill{background:#f5f9f9;border:2px solid var(--line);border-left:6px solid var(--navy);border-radius:6px;padding:18px 24px;font:24px/1.38 'Segoe UI',Arial,sans-serif;color:#2f4858}
+.scope-pill.teal{border-left-color:var(--teal);background:#eef8f5}
+.scope-pill b{color:var(--navy)}
+
+.hint-badge{display:inline-block;margin-top:6px;font:bold 17px/1.2 Consolas,monospace;background:var(--gold);color:var(--amber);border:1.5px solid #e0be8f;padding:3px 10px;border-radius:4px}
+.diff-rem-target{display:flex!important;justify-content:space-between;align-items:center}
+.ast-tag{font:bold 15px Consolas,monospace;color:var(--teal);background:var(--tint);border:1px solid #9ac4b8;padding:1px 8px;border-radius:3px;letter-spacing:.2px}
 
 .pr7-main{height:711px;justify-content:space-between;gap:20px}
 .pr7-grid{display:grid;grid-template-columns:0.86fr 1.14fr;gap:50px;align-items:stretch}
-.gates{display:grid;gap:16px;margin-top:8px}
-.gate{display:grid;grid-template-columns:46px 1fr;gap:16px;align-items:start;background:#f7fbfa;border:2px solid var(--line);border-left:6px solid var(--teal);padding:15px 20px;border-radius:4px}
+.gates{display:grid;gap:20px;margin-top:8px;align-content:space-between;height:calc(100% - 40px)}
+.gate{display:grid;grid-template-columns:46px 1fr;gap:16px;align-items:center;background:#f7fbfa;border:2px solid var(--line);border-left:6px solid var(--teal);padding:20px 20px;border-radius:4px}
 .gate-num{width:40px;height:40px;border-radius:50%;background:var(--teal);color:#fff;font:bold 24px/40px Consolas,monospace;text-align:center}
 .gate strong{display:block;font:700 28px/1.2 'Segoe UI',Arial,sans-serif;color:var(--navy)}
 .gate span{display:block;font:24px/1.3 'Segoe UI',Arial,sans-serif;color:#465e70;margin-top:3px}
-.pr-card{border:2px solid var(--line);border-radius:10px;background:#fff;overflow:hidden;box-shadow:0 6px 24px rgba(16,44,65,.06);display:flex;flex-direction:column;margin-top:40px}
-.pr-top{background:#f3f7f8;border-bottom:2px solid var(--line);padding:18px 24px;display:flex;justify-content:space-between;align-items:center;gap:12px}
+.pr-card{border:2px solid var(--line);border-radius:10px;background:#fff;overflow:hidden;box-shadow:0 6px 24px rgba(16,44,65,.06);display:flex;flex-direction:column;margin-top:40px;align-self:stretch}
+.pr-top{background:#f3f7f8;border-bottom:2px solid var(--line);padding:14px 24px;display:flex;justify-content:space-between;align-items:center;gap:12px}
 .pr-repo{font:600 24px Consolas,monospace;color:#3d5667}
 .pr-repo b{color:var(--navy)}
 .pr-badges{display:flex;align-items:center;gap:10px}
 .pr-merged{background:#f1eafb;border:2px solid #8250df;color:#5a32a3;font:bold 20px Consolas,monospace;padding:4px 14px;border-radius:999px;text-transform:uppercase;letter-spacing:.6px}
 .chip{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:50%;background:var(--teal);color:#fff;font:bold 18px Consolas,monospace;flex-shrink:0}
-.pr-issue{padding:20px 24px;border-bottom:2px solid #e3ecef;display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.pr-issue{padding:14px 24px;border-bottom:2px solid #e3ecef;display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
 .pr-issue-text{font:24px/1.42 'Segoe UI',Arial,sans-serif;color:var(--navy)}
 .pr-issue-text b{color:var(--navy)}
 .pr-issue-text .fix-tag{font:bold 20px Consolas,monospace;background:var(--tint);color:var(--teal);padding:2px 9px;border-radius:4px;margin-right:8px}
@@ -360,7 +398,7 @@ mark{color:#005d54;background:#bee9db;border-bottom:5px solid var(--teal);paddin
 .pr-diff{padding:0;flex:1;display:flex;flex-direction:column}
 .pr-diff-head{background:#f7fafa;padding:12px 24px;border-bottom:1px solid #e1eaec;display:flex;justify-content:space-between;align-items:center;font:21px Consolas,monospace;color:#465e70}
 .pr-diff-head b{color:var(--navy)}
-.pr-diff pre{margin:0;padding:18px 24px;font:25px/1.6 Consolas,monospace;background:#fff;flex:1;display:flex;flex-direction:column;justify-content:center}
+.pr-diff pre{margin:0;padding:10px 24px;font:19px/1.38 Consolas,monospace;background:#fff;flex:1;display:flex;flex-direction:column;justify-content:center}
 .diff-rem{display:block;background:#fdecea;color:#8a1c17;margin:0 -24px;padding:2px 24px}
 .diff-add{display:block;background:#e6f6ec;color:#115730;margin:0 -24px;padding:2px 24px}
 .pr-foot{background:#f7fafa;border-top:1px solid #e1eaec;padding:12px 24px;font:21px 'Segoe UI',Arial,sans-serif;color:#536978;display:flex;justify-content:space-between}
@@ -397,17 +435,38 @@ mark{color:#005d54;background:#bee9db;border-bottom:5px solid var(--teal);paddin
 </main>
 <footer><span>December 2026 · HUST · SoICT</span><b>01 / 30</b></footer>
 <template>Welcome everyone. Today we present our Group 14 project for IT4142E Introduction to Data Science: Issue Localization in Python Repositories. We will explain the problem, walk through the data pipeline and exploratory analysis, present our retrieval methodology and evaluation plan, and close with a live demonstration.</template></section>
-<section class="slide"><header><span>Presentation overview</span></header><h1 style="font-size:71px">From GitHub issues to Python functions</h1><main><div><div class="agenda"><b>01</b><h2>Problem Introduction</h2></div><div class="agenda"><b>02</b><h2>Data Collection and EDA</h2></div><div class="agenda"><b>03</b><h2>Methodology</h2></div><div class="agenda"><b>04</b><h2>Experiments and Evaluation</h2></div><div class="agenda"><b>05</b><h2>Live Demonstration</h2></div></div></main><footer><span>From GitHub issues to Python functions</span><b>02 / 30</b></footer><template>When someone reports a bug, where should a developer start looking? We will define that search problem, show how we learn from past fixes, compare ways to rank functions and explain how we would test them on unfamiliar projects. We’ll finish with a live demonstration.
+<section class="slide"><header><span>Presentation overview</span></header><h1 style="font-size:71px">From GitHub issues to Python functions</h1><main><div><div class="agenda"><b>01</b><h2>Problem Introduction</h2><small>Where should a developer start looking?</small></div><div class="agenda"><b>02</b><h2>Data Collection and EDA</h2><small>11K packages · 396K tasks · 214K filtered pairs</small></div><div class="agenda"><b>03</b><h2>Methodology</h2><small>BM25, pretrained &amp; fine-tuned dual encoders</small></div><div class="agenda"><b>04</b><h2>Experiments and Evaluation</h2><small>Repo-level splits, metrics &amp; planned ablations</small></div><div class="agenda"><b>05</b><h2>Live Demonstration</h2><small>Bug / PR description → ranked candidate functions</small></div></div></main><footer><span>From GitHub issues to Python functions</span><b>02 / 30</b></footer><template>When someone reports a bug, where should a developer start looking? We will define that search problem, show how we learn from past fixes, compare ways to rank functions and explain how we would test them on unfamiliar projects. We’ll finish with a live demonstration.
 
 Transition — Let’s start with a real Python issue.</template></section>
-<section class="slide"><header><span>Problem Introduction</span></header><h1 style="font-size:71px">Why Finding Where to Look Is Hard</h1><main><div class="scenario-grid"><div class="issue-card"><div class="tag">conda/conda · Issue #14702</div><p>A DevOps engineer reports that <code>conda-build</code> fills up disk space in a Linux CI job:</p><blockquote class="issue-quote">“These temp directories <code>/tmp/tmpxxxxxx</code> are not getting cleaned up on Linux, so they can easily fill up a drive for very large packages in CI jobs.”</blockquote><p>The report describes a symptom and a temp path — it gives no <b>source file, class, or function</b> to inspect.</p></div><div class="scenario-right"><div><div class="tag">The developer bottleneck</div><p>Before writing a single line of fix, engineers must first locate <b>where in the codebase</b> the edits belong.</p></div><div><div class="tag warn">Why it is hard</div><ul class="scenario-list"><li><b>Large search space:</b> a single call chain can cross many files in a repository of thousands.</li><li><b>Vocabulary gap:</b> the words in a bug report rarely match the identifiers in the source code.</li></ul></div></div></div><div class="strip"><b>Issue localization</b> automates this first step — narrowing a repository down to the few functions most likely to need a change.</div></main><footer><span>conda/conda · Issue #14702</span><b>03 / 30</b></footer><template>When a user reports a bug, the first bottleneck is rarely writing the fix — it is finding where to look. Consider conda/conda issue #14702: a DevOps engineer reports that conda-build temp directories are not being cleaned up on Linux CI jobs and disks fill up. The report describes a symptom and a path, with no file name, class, or function. In a large repository, the search space spans thousands of functions, and the words describing the symptom rarely match the identifiers in source code. Issue localization automates that first step by narrowing the codebase down to the top candidate functions.
+<section class="slide"><header><span>Problem Introduction</span></header><h1 style="font-size:71px">Why Finding Where to Look Is Hard</h1><main><div class="scenario-grid"><div class="issue-card"><div class="tag">conda/conda · Issue #14702</div><p>A DevOps engineer reports that <code>conda-build</code> fills up disk space in a Linux CI job:</p><blockquote class="issue-quote">“These temp directories <code>/tmp/tmpxxxxxx</code> are not getting cleaned up on Linux, so they can easily fill up a drive for very large packages in CI jobs.”</blockquote><p>The report describes a symptom and a temp path — it gives no <b>source file, class, or function</b> to inspect.</p></div><div class="scenario-right"><div><div class="tag warn">Why it is hard</div><ul class="scenario-list"><li><b>Large search space:</b> a single call chain can cross many files in a large repository.</li><li><b>Vocabulary gap:</b> bug-report words rarely match source-code identifiers.</li></ul></div><div class="search-cue" role="img" aria-label="Visual showing a symptom report with zero file or function names narrowing into a pool of over 1,087 functions"><div class="cue-top">Symptom report · 0 file or function names</div><div class="cue-arrow">↓ <span>search entire pre-fix repo</span></div><div class="cue-grid"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="hit"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="cue-cap">Median <b>1,087+</b> candidate functions per pair in our corpus</div></div></div></div><div class="strip"><b>Issue localization</b> narrows a repository down to a few likely functions — whether the report names identifiers or only symptoms.</div></main><footer><span>conda/conda · Issue #14702</span><b>03 / 30</b></footer><template>When a user reports a bug, the first bottleneck is rarely writing the fix — it is finding where to look. Consider conda/conda issue #14702: a DevOps engineer reports that conda-build temp directories are not being cleaned up on Linux CI jobs and disks fill up. The report describes a symptom and a path, with no file name, class, or function. In a large repository, the search space spans thousands of functions, and the words describing the symptom rarely match the identifiers in source code. Issue localization automates that first step by narrowing the codebase down to the top candidate functions.
 
 Transition — Let’s define that task precisely.</template></section>
-<section class="slide"><header><span>Problem Introduction</span></header><h1 style="font-size:71px">What is function-level issue localization?</h1><main><h2 style="font-size:44px;color:#2f4858">Given a bug report and a whole codebase, pinpoint the existing <b style="color:var(--navy)">functions</b> that need to be changed.</h2><div class="pillars"><div class="pillar"><div class="pnum">01</div><h2>Issue report</h2><p>A natural-language description of a bug, such as symptoms, error messages, or steps to reproduce it.</p></div><div class="pillar"><div class="pnum">02</div><h2>Base commit</h2><p>The exact repository snapshot where the bug resides — capturing the codebase state before any fix.</p></div><div class="pillar"><div class="pnum">03</div><h2>Target functions</h2><p>Individual <b>functions</b> (fine granularity) searched across the <b>entire repository</b> (wide scope).</p></div></div><div class="strip"><b>Ranking, not patch generation:</b> inference sees only the <b>issue + base commit</b>; merged PR patches serve strictly as retrospective proxy labels.</div></main><footer><span>Final report §1.2</span><b>04 / 30</b></footer><template>Here is the intuition behind function-level issue localization. Three pieces define the task. First, the issue report: an informal description of symptoms, errors, or reproduction steps. Second, the base commit: the exact snapshot of the repository before the fix, which defines our candidate pool. Third, the target functions: we search at fine granularity across the entire repository to surface the existing functions most relevant to the issue. The system does not generate a patch — it gives developers a short, ranked starting point.
+<section class="slide"><header><span>Problem Introduction</span></header><h1 style="font-size:71px">What is function-level issue localization?</h1><main class="io-main">
+<div class="io-diagram" role="img" aria-label="Input output diagram: Issue report and Base commit enter Localization model, which outputs a ranked list of candidate functions">
+  <div class="io-inputs">
+    <div class="io-box"><div class="io-num">01 · Input</div><strong>Issue report</strong><span>Symptoms, error messages, or steps to reproduce (title + body)</span></div>
+    <div class="io-box"><div class="io-num">02 · Input</div><strong>Base commit</strong><span>Exact pre-fix repository snapshot defining the candidate pool</span></div>
+  </div>
+  <div class="io-arr">→</div>
+  <div class="io-box io-model"><div class="io-num">Ranker</div><strong>Localization model</strong><span>Scores every candidate function against the issue — no code editing</span></div>
+  <div class="io-arr">→</div>
+  <div class="io-box io-out"><div class="io-num">03 · Output (illustrative)</div><strong>Ranked functions</strong>
+    <div class="io-ranks">
+      <div class="io-rank top"><b>#1</b><span>EasyDict.pop()</span></div>
+      <div class="io-rank"><b>#2</b><span>EasyDict.__init__()</span></div>
+      <div class="io-rank"><b>#3</b><span>EasyDict.update()</span></div>
+    </div>
+  </div>
+</div>
+<div class="scope-grid">
+  <div class="scope-pill"><b>Why function-level?</b> Files are too coarse to act on; exact line numbers are fragile before diagnosing the bug.</div>
+  <div class="scope-pill teal"><b>Ranking, not patch generation:</b> inference sees only <b>issue + base commit</b>; merged PR patches serve strictly as retrospective proxy labels.</div>
+</div>
+</main><footer><span>Final report §1.2</span><b>04 / 30</b></footer><template>Here is the intuition behind function-level issue localization. Three pieces define the task. First, the issue report: an informal description of symptoms, errors, or reproduction steps. Second, the base commit: the exact snapshot of the repository before the fix, which defines our candidate pool. Third, the target functions: we search at fine granularity across the entire repository to surface the existing functions most relevant to the issue. The system does not generate a patch — it gives developers a short, ranked starting point.
 
 Transition — Now, how do we build a large-scale dataset of historical fixes to train and evaluate on?</template></section>
 <section class="slide"><header><span>Data Collection and EDA</span></header><h1 style="font-size:71px">Data Collection &amp; Preparation Pipeline</h1><main class="pipe5-main">
-<svg class="pipe5-svg" viewBox="0 0 1720 460" role="img" aria-label="Two-phase data pipeline: Phase 1 crawls PyPI packages, filters GitHub repositories, and scrapes linked merged PRs and issues; Phase 2 reads per-repo files directly through Pair Mining, Similarity Ranking, and Quality Filtering">
+<svg class="pipe5-svg" viewBox="0 0 1720 500" role="img" aria-label="Two-phase data pipeline: Phase 1 crawls PyPI packages, filters GitHub repositories, and scrapes linked merged PRs and issues; Phase 2 reads per-repo files directly through Pair Mining, Similarity Ranking, and Quality Filtering">
   <defs>
     <marker id="p5-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#006e65"/></marker>
   </defs>
@@ -447,9 +506,9 @@ Transition — Now, how do we build a large-scale dataset of historical fixes to
     <text x="394" y="348" text-anchor="middle" font-size="22" fill="#465e70">deduplicate repos</text>
 
     <!-- PR & Issue (center x=652) -->
-    <rect x="542" y="98" width="220" height="304" rx="10" fill="#fff" stroke="#006e65" stroke-width="3"/>
-    <rect x="614" y="138" width="76" height="76" rx="14" fill="#fff0d6"/>
-    <g transform="translate(630,154)" fill="none" stroke="#995200" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="542" y="98" width="220" height="304" rx="10" fill="#fff" stroke="#102c41" stroke-width="2.5"/>
+    <rect x="614" y="138" width="76" height="76" rx="14" fill="#e2f4ee"/>
+    <g transform="translate(630,154)" fill="none" stroke="#006e65" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
       <circle cx="11" cy="9" r="5"/>
       <circle cx="11" cy="35" r="5"/>
       <circle cx="33" cy="35" r="5"/>
@@ -482,9 +541,9 @@ Transition — Now, how do we build a large-scale dataset of historical fixes to
       <rect x="3" y="19" width="27" height="8" rx="3" fill="#496275"/>
       <rect x="3" y="32" width="16" height="8" rx="3" fill="#9fb4bc"/>
     </g>
-    <text x="1301" y="268" text-anchor="middle" font-size="28" font-weight="700" fill="#102c41">Sim. Ranking</text>
+    <text x="1301" y="268" text-anchor="middle" font-size="25" font-weight="700" fill="#102c41">Similarity Ranking</text>
     <text x="1301" y="316" text-anchor="middle" font-size="22" fill="#465e70">Score &amp; rank all</text>
-    <text x="1301" y="348" text-anchor="middle" font-size="22" fill="#465e70">candidate funcs</text>
+    <text x="1301" y="348" text-anchor="middle" font-size="22" fill="#465e70">candidate functions</text>
 
     <!-- Quality Filter (center x=1574) -->
     <rect x="1456" y="98" width="236" height="304" rx="10" fill="#e2f4ee" stroke="#006e65" stroke-width="3"/>
@@ -505,15 +564,17 @@ Transition — Now, how do we build a large-scale dataset of historical fixes to
     <text x="836" y="286" text-anchor="middle" font-family="Consolas,monospace" font-size="20" font-weight="700" fill="#006e65">files</text>
     <line x1="1146" y1="250" x2="1178" y2="250" stroke="#006e65" stroke-width="4" marker-end="url(#p5-teal)"/>
     <line x1="1418" y1="250" x2="1450" y2="250" stroke="#006e65" stroke-width="4" marker-end="url(#p5-teal)"/>
+    <text x="394" y="484" text-anchor="middle" font-size="22" fill="#465e70">External APIs → linked issues, merged PRs &amp; implementation diffs</text>
+    <text x="1302" y="484" text-anchor="middle" font-size="22" fill="#465e70">Pre-fix AST → ranked candidates &amp; quality-filtered pairs</text>
   </g>
 </svg>
-</main><footer><span>Final report, Ch. 2 · EDA report, pp. 3–4</span><b>05 / 30</b></footer><template>To trace our pipeline step by step, let’s use a small running example: EasyDict issue #46, where a user reported that a missing key caused an error. That report is the issue. When we connect it to the code before the change and the fix in pull request #47, we have a task.
+</main><footer><span>Final report, Ch. 2 · EDA report, pp. 3–4</span><b>05 / 30</b></footer><template>Here is the end-to-end data pipeline, split into two phases.
 
-Phase 1 shows how we gather those records: crawling popular Python packages from PyPI, filtering to unique GitHub repositories, and scraping merged PRs linked to resolved issues.
+Phase 1 covers data collection: crawling popular Python packages from PyPI, filtering and deduplicating them into unique GitHub repositories, and scraping merged pull requests linked to resolved issues.
 
-In Phase 2, Pair Mining reads each repository’s scraped task file directly, maps removed lines to existing functions, scores and ranks all candidates, and applies quality filtering to keep our training pairs.
+In Phase 2, Pair Mining reads each repository’s scraped task file directly, maps removed lines to existing functions via AST parsing, ranks all candidate functions by similarity, and applies quality filtering to keep our training pairs.
 
-Transition — Before zooming into individual steps, let’s summarize the source, method, and output shape at each stage.</template></section>
+Transition — Before zooming into individual rules, let’s summarize the source, method, and output shape of Phase 1 data collection.</template></section>
 <section class="slide"><header><span>Data Collection and EDA</span></header><h1 style="font-size:71px">Sources, Methods, and Dataset Shape</h1><main class="s6-main">
 <div class="s6-grid" role="table" aria-label="Data collection stages with source, method, and output shape">
   <div class="s6-row s6-head" role="row">
@@ -524,35 +585,42 @@ Transition — Before zooming into individual steps, let’s summarize the sourc
   </div>
   <div class="s6-row" role="row">
     <div class="s6-stage" role="cell"><strong>PyPI Crawl</strong></div>
-    <div role="cell"><span class="s6-cell-main">HugoVK top-PyPI &amp; PyPI JSON API</span><span class="s6-cell-sub">Plus GitHub repo metadata (stars, PRs)</span></div>
-    <div role="cell"><span class="s6-cell-main">Fetch package JSON; extract repo URL</span><span class="s6-cell-sub"><code>project_urls</code> → other URLs → <code>home_page</code></span></div>
-    <div role="cell"><span class="s6-shape-num">11,000 rows</span><span class="s6-cell-sub">JSONL · 6 fields (rank → pulls)</span></div>
+    <div role="cell"><span class="s6-cell-main">HugoVK top-PyPI &amp; PyPI JSON API</span><span class="s6-cell-sub">Plus stars &amp; latest issue/PR # from GitHub</span></div>
+    <div role="cell"><span class="s6-cell-main">Fetch package JSON; extract repo URL</span><span class="s6-cell-sub">priority <code>project_urls</code> → all <code>project_urls</code> → <code>home_page</code></span></div>
+    <div role="cell"><span class="s6-shape-num">11,000 rows</span><span class="s6-cell-sub">JSONL · 6 fields (rank … pulls)</span></div>
   </div>
   <div class="s6-row" role="row">
     <div class="s6-stage" role="cell"><strong>GitHub Filter</strong></div>
     <div role="cell"><span class="s6-cell-main">GitHub URLs from PyPI metadata</span><span class="s6-cell-sub">Popular Python packages only</span></div>
-    <div role="cell"><span class="s6-cell-main">Normalize &amp; deduplicate repos</span><span class="s6-cell-sub">Parse <code>owner/repo</code>; drop missing &amp; non-GH</span></div>
+    <div role="cell"><span class="s6-cell-main">Normalize &amp; deduplicate repos</span><span class="s6-cell-sub">Parse <code>owner/repo</code>; drop missing &amp; non-canonical URLs</span></div>
     <div role="cell"><span class="s6-shape-num">7,766 repos</span><span class="s6-cell-sub">JSON list of unique <code>owner/repo</code></span></div>
   </div>
   <div class="s6-row" role="row">
     <div class="s6-stage" role="cell"><strong>PR &amp; Issue</strong></div>
     <div role="cell"><span class="s6-cell-main">GitHub REST API</span><span class="s6-cell-sub">Closed PRs, commits, issues &amp; diffs</span></div>
-    <div role="cell"><span class="s6-cell-main">Link merged PRs to resolved issues</span><span class="s6-cell-sub">Cap 3,000 PRs/repo; separate test patches</span></div>
-    <div role="cell"><span class="s6-shape-num">396,124 tasks</span><span class="s6-cell-sub">Per-repo Parquet · 11 columns</span></div>
+    <div role="cell"><span class="s6-cell-main">Link merged PRs to resolved issues</span><span class="s6-cell-sub">Cap 3,000 recent closed PRs/repo; split test patches</span></div>
+    <div role="cell"><span class="s6-shape-num">396,124 tasks</span><span class="s6-cell-sub">Per-repo Parquet · 10 task fields (+ <code>ovr</code>)</span></div>
   </div>
 </div>
-<div class="s6-chain" aria-label="Collection progression from 11,000 PyPI packages to 7,766 repositories and 396,124 candidate tasks">
-  <div class="s6-node"><b>11,000</b><span>PyPI packages</span><small>ranked JSONL</small></div>
-  <div class="s6-arrow">→</div>
-  <div class="s6-node"><b>7,766</b><span>GitHub repositories</span><small>owner/repo list</small></div>
-  <div class="s6-arrow">→</div>
-  <div class="s6-node s6-node-teal"><b>396,124</b><span>Candidate tasks</span><small>issue + PR + patch</small></div>
+<div class="s6-attrition" aria-label="PyPI sampling frame attrition from 11,000 packages: 7,766 unique GitHub repositories (70.6%), 1,746 collapsed duplicates (15.9%), and 1,488 dropped (13.5%)">
+  <div class="s6-att-head"><b>11,000 PyPI packages</b></div>
+  <div class="s6-att-bar">
+    <div class="s6-att-uniq"><span>7,766 unique repos</span><span>70.6%</span></div>
+    <div class="s6-att-dupe">1,746 · 15.9%</div>
+    <div class="s6-att-drop">1,488 · 13.5%</div>
+  </div>
+  <div class="s6-att-legend">
+    <span><i class="dot" style="background:#35566e"></i><b>Collapsed:</b> 282 monorepos (e.g., <code>mypy_boto3_builder</code> = 398, <code>azure-sdk</code> = 169)</span>
+    <span><i class="dot" style="background:#fff0d6;border:1.5px solid #995200"></i><b>Dropped:</b> 1,454 missing · 28 non-canonical GH URLs · 6 parse errors</span>
+  </div>
 </div>
 </main><footer><span>Final report §2.2 · src/collect</span><b>06 / 30</b></footer><template>Before zooming into individual rules, here is what enters and leaves each stage of data collection.
 
-PyPI Crawl starts from HugoVK’s top-PyPI download ranking and queries the PyPI JSON API (plus GitHub repo metadata) to record 11,000 packages with six fields: rank, name, url, github, stars, and pulls. GitHub Filter normalizes GitHub links to owner/repo, drops missing, non-GitHub, or unparseable links (1,488 packages: 1,454 none, 28 non-GH, 6 invalid), and deduplicates monorepos (1,746 duplicate references across 282 repos — e.g., Azure/azure-sdk-for-python serves 169 packages), leaving 7,766 unique entries. Note that exact string deduplication is case-sensitive, leaving 4 case-variant duplicates (7,762 lowercase-unique).
+PyPI Crawl starts from HugoVK’s top-PyPI download ranking and queries the PyPI JSON API (plus GitHub repo metadata) to record 11,000 packages with six fields: rank, name, url, github, stars, and pulls. Note that the pulls field queries /issues?per_page=1 and records the latest open issue or PR number, not total PR count. For GitHub URL extraction, the script checks priority keys in project_urls, then all remaining project_urls values, then home_page.
 
-PR &amp; Issue queries the GitHub REST API for up to 3,000 closed PRs per repository, links merged PRs to resolved issues, separates test patches, and saves per-repository task Parquet files (11 columns, 396,124 candidate tasks).
+GitHub Filter normalizes links to owner/repo and deduplicates monorepos (1,746 duplicate references across 282 repos — e.g., Azure/azure-sdk-for-python serves 169 packages, and the largest, youtype/mypy_boto3_builder, serves 398), leaving 7,766 unique entries. Of the 1,488 dropped packages, 1,454 have no GitHub link, 28 are non-canonical GitHub URLs (such as www.github.com, http://, or mixed-case links) skipped by the strict https://github.com/ prefix check, and 6 fail URL parsing. Exact string deduplication is also case-sensitive, leaving 4 case-variant duplicates (7,762 lowercase-unique).
+
+PR &amp; Issue queries the GitHub REST API for up to 3,000 most recently created closed PRs per repository, links merged PRs to resolved issues, separates test patches, and saves per-repository task Parquet files (10 task fields plus an ovr overflow column — 11 columns total, 396,124 candidate tasks).
 
 Transition — Next, let’s zoom into PR &amp; Issue: which pull requests qualify as candidate tasks?</template></section>
 <section class="slide"><header><span>Data Collection and EDA</span></header><h1>Which pull requests qualify?</h1><main class="pr7-main">
@@ -562,7 +630,7 @@ Transition — Next, let’s zoom into PR &amp; Issue: which pull requests quali
     <div class="gates">
       <div class="gate"><div class="gate-num">1</div><div><strong>Merged pull request</strong><span>Accepted fix — not closed or abandoned</span></div></div>
       <div class="gate"><div class="gate-num">2</div><div><strong>Linked, resolved issue</strong><span>Matched via <code>Fixes / Closes / Resolves #…</code></span></div></div>
-      <div class="gate"><div class="gate-num">3</div><div><strong>Nonempty problem statement</strong><span>Usable issue title + body as query</span></div></div>
+      <div class="gate"><div class="gate-num">3</div><div><strong>Nonempty problem statement</strong><span>Nonempty issue title / body as query</span></div></div>
       <div class="gate"><div class="gate-num">4</div><div><strong>Implementation diff</strong><span>Code edits beyond test files</span></div></div>
     </div>
   </div>
@@ -573,18 +641,19 @@ Transition — Next, let’s zoom into PR &amp; Issue: which pull requests quali
     </div>
     <div class="pr-issue">
       <div class="pr-issue-text">
-        <span class="fix-tag">Linked #46</span><b>pop(k, d) fails when key (k) doesn’t exist</b><br>
-        <span style="color:#465e70;font-size:22px">Raises <code>AttributeError</code> even with default value — opened by shmuelyo</span>
+        <span class="fix-tag">Linked #46</span><b>pop(k, d) fails when key (k) doesn’t exist (raises AttributeError)</b><br>
+        <span style="color:#465e70;font-size:19px">Body: “Recommend you replace line 153 with: <code>if hasattr(self, k): …</code>” — shmuelyo</span><br>
+        <span class="hint-badge">Body hints fix line → lexical-shortcut EDA (Slide 16)</span>
       </div>
       <span style="display:flex;gap:6px"><span class="chip">2</span><span class="chip">3</span></span>
     </div>
     <div class="pr-diff">
-      <div class="pr-diff-head"><span><b>easydict/__init__.py</b> &nbsp; (simplified excerpt)</span><span class="chip">4</span></div>
-      <pre><span class="diff-rem">− delattr(self, k)</span><span class="diff-add">+ if hasattr(self, k):</span><span class="diff-add">+     delattr(self, k)</span></pre>
+      <div class="pr-diff-head"><span><b>easydict/__init__.py</b> &nbsp; (pop hunk)</span><span class="chip">4</span></div>
+      <pre><span class="diff-rem">− def pop(self, k, d=None):</span><span class="diff-rem diff-rem-target"><span>−     delattr(self, k)</span><span class="ast-tag">→ AST target</span></span><span class="diff-rem">−     return super(EasyDict, self).pop(k, d)</span><span class="diff-add">+ def pop(self, k, *args):</span><span class="diff-add">+     if hasattr(self, k):</span><span class="diff-add">+         delattr(self, k)</span><span class="diff-add">+     return super(EasyDict, self).pop(k, *args)</span></pre>
     </div>
     <div class="pr-foot">
       <span>Test patches separated from implementation</span>
-      <span>Cap: 3,000 closed PRs / repo</span>
+      <span>Cap: 3,000 recent closed PRs / repo</span>
     </div>
   </div>
 </div>
@@ -595,15 +664,17 @@ Transition — Next, let’s zoom into PR &amp; Issue: which pull requests quali
   </div>
   <div class="yield-bar" aria-label="10.5 percent of PRs kept as candidate tasks, 89.5 percent filtered out">
     <div class="yield-kept">10.5%</div>
-    <div class="yield-drop"><span>3,383,385 PRs filtered out (unmerged, unlinked, empty, or test-only)</span><b>89.5%</b></div>
+    <div class="yield-drop"><span>3,383,385 PRs filtered out (unmerged, unlinked, empty, test-only, or errors)</span><b>89.5%</b></div>
   </div>
 </div>
-</main><footer><span>EasyDict #46 · PR #47</span><b>07 / 30</b></footer><template>Closing a PR does not mean maintainers accepted the change, so gate 1 checks that it was merged. Gates 2 and 3 require a linked, resolved issue (via keywords like Fixes or Closes) with a nonempty description to serve as the query. Gate 4 requires implementation changes beyond test files so we can mine code targets.
+</main><footer><span>EasyDict #46 · PR #47</span><b>07 / 30</b></footer><template>Closing a PR does not mean maintainers accepted the change, so gate 1 checks that it was merged. Gates 2 and 3 require a linked, resolved issue (via keywords like Fixes or Closes) with a nonempty problem statement (title and/or body) to serve as the query. Gate 4 requires implementation changes beyond test files so we can mine code targets.
 
-On the right, EasyDict PR #47 passes all four gates: it was merged, links to resolved issue #46 with a nonempty title and body, and edits easydict/__init__.py rather than only tests. Note that the diff shown is a simplified excerpt (the full hunk also updates def pop’s signature and docstring), and issue #46’s body actually hints line 153 and the replacement code — unlike a hard symptom-only report such as conda/conda #14702. We return to how strongly such hints affect ranking in our EDA. Across all repositories, the collector inspects up to 3,000 recent closed PRs per repo to bound API cost — which leaves out older history on very active projects — and keyword matching can miss genuine fixes. Overall, 396,124 of 3,779,509 PRs (10.5%) survive as candidate tasks. That ratio reflects all four gates together; it does not isolate which gate removed the most records.
+On the right is our running example, EasyDict PR #47, which passes all four gates: it was merged, links to resolved issue #46 with a nonempty title and body, and edits easydict/__init__.py rather than only tests. Note that test-path separation uses substring matching on test, tests, e2e, and testing in hunk paths rather than strict directory parsing. Also notice issue #46’s body actually hints line 153 and the replacement code — unlike a hard symptom-only report such as conda/conda #14702. We return to how strongly such hints affect ranking in our EDA.
 
-Transition — How do we store issue #46 and its fix without giving the search system the answer?</template></section>
-<section class="slide"><header><span>Data Collection and EDA</span></header><h1 style="font-size:71px">What goes into one task?</h1><main><table><tr class=""><th>Field</th><th>EasyDict #46</th><th>Purpose</th></tr><tr class="hi"><td>Problem statement</td><td>Missing key error</td><td>Search query</td></tr><tr class=""><td>Base commit</td><td><code>dd58934</code></td><td>Original code</td></tr><tr class=""><td>Earlier comments</td><td>Missing key example</td><td>Optional hints</td></tr><tr class=""><td>Implementation patch</td><td>Check before deletion</td><td>Target labels</td></tr></table><div class="strip"><b>260,639 tasks</b> in the Step 4 export. Step 5 reads project files directly.</div></main><footer><span>EasyDict #46 · PR #47 · Step 4</span><b>08 / 30</b></footer><template>The task ID combines the repository and pull request, so we can trace multiple training rows back to the same fix. We keep comments updated before the first PR commit as optional hints. The consolidated export groups tasks by repository, shuffles them within each group and removes test patches. The important separation is between the question and the answer. The retriever sees the issue text and searches the original code. The accepted patch helps us assign labels. We cannot attribute the entire difference between the candidate and assembled counts to duplicate removal without matching individual records.
+Across all repositories, the collector inspects up to 3,000 most recently created closed PRs per repo to bound API cost — which leaves out older history on very active projects — and keyword matching or skipped errors (deleted issues, unavailable diffs) can drop genuine fixes. Overall, 396,124 of 3,779,509 PRs (10.5%) survive as candidate tasks. That ratio reflects all four gates together; it does not isolate which gate removed the most records.
+
+Transition — Next we inspect what goes into a single task record using a separate consolidated Step 4 export (260,639 tasks, test patches removed), while downstream mining reads these per-repo files directly.</template></section>
+<section class="slide"><header><span>Data Collection and EDA</span></header><h1 style="font-size:71px">What goes into one task?</h1><main><table><tr class=""><th>Field</th><th>EasyDict #46</th><th>Purpose</th></tr><tr class="hi"><td>Problem statement</td><td>Missing key error</td><td>Search query</td></tr><tr class=""><td>Base commit</td><td><code>dd58934</code></td><td>Original code</td></tr><tr class=""><td>Earlier comments</td><td>Missing key example</td><td>Optional hints</td></tr><tr class=""><td>Implementation patch</td><td>Check before deletion</td><td>Target labels</td></tr></table><div class="strip">Separate Step 4 export (<b>260,639 tasks</b>, test patches removed) — downstream mining reads per-repo files directly.</div></main><footer><span>EasyDict #46 · PR #47 · Step 4</span><b>08 / 30</b></footer><template>The task ID combines the repository and pull request, so we can trace multiple training rows back to the same fix. We keep comments updated before the first PR commit as optional hints. The consolidated export groups tasks by repository, shuffles them within each group and removes test patches. The important separation is between the question and the answer. The retriever sees the issue text and searches the original code. The accepted patch helps us assign labels. We cannot attribute the entire difference between the candidate and assembled counts to duplicate removal without matching individual records.
 
 The 396,124 candidates and the 260,639 exported records describe separate snapshots. Without matching records, we cannot say how much of the difference comes from any specific rule. The next chart compares the two populations.
 
