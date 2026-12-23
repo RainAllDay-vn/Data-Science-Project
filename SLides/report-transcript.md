@@ -228,9 +228,9 @@ Use the issue title and body as the query. Hints are optional.
 | Problem statement | 1.4% | 1.3% |
 | Hints | 55.7% | 50.4% |
 
-**Visual direction — paired horizontal bars**
+**Report visual**
 
-Use the left two-thirds for two pairs of bars on a common 0–60% axis. Directly label each value. Use light gray for raw tasks and teal for assembled tasks. Label the raw sample **396,124** and the assembled sample **260,639** in the legend. Use the right third for the 131 versus 7 word comparison. Keep words and percentages on separate scales.
+[eda_text_patch_distributions.png](../reports/final-report/figures/eda_text_patch_distributions.png).
 
 **Speaker notes**
 
@@ -290,9 +290,9 @@ The pool contains update, __init__ and __setattr__.
 | Modified functions per task | 2 | 6.8 | 10 |
 | Negative candidates per pair | 1,087 | 4,216 | 8,834 |
 
-**Visual direction — two separate distributions**
+**Report visual**
 
-Use two horizontal bar charts with aligned rows for the median, mean and 90th percentile. Start both axes at zero and use separate scales of 0–10 functions per task and 0–9,000 candidates per pair. Highlight the medians in teal and align values at the right. Keep the 99th percentile of 56,981 candidates per pair in a separate takeaway below the charts.
+[eda_pool_panel_2.png](../reports/final-report/figures/eda_pool_panel_2.png) / [eda_pool_panel_1.png](../reports/final-report/figures/eda_pool_panel_1.png).
 
 **Speaker notes**
 
@@ -373,11 +373,9 @@ Only **24.3%** of scored pairs put the target inside ranks 0–10. Of those that
 | Target rank 0–10 | 216,802 | 673,923 |
 | At least one negative at ranks 3–25 | 214,489 | 2,313 |
 
-**Visual direction — two-stage loss chart**
+**Report visual**
 
-Use three horizontal bars on one zero-based axis, with exact counts at their ends. The last two bars should look nearly identical. Connect the two lower counts with a bracket labeled “2,313 more removed.” Keep the bars on one scale.
-
-Selection bias — Filtering favors highly ranked targets. The rank shift alone cannot show learning gains.
+[eda_positive_rank_distribution.png](../reports/final-report/figures/eda_positive_rank_distribution.png).
 
 **Speaker notes**
 
@@ -406,7 +404,7 @@ How often does a changed function rank near the top? These two groups show the e
 
 **Transition** — Does it also matter whether the report tells us where to look?
 
-**Evidence** — [Viet’s Chapter 2 update](https://github.com/RainAllDay-vn/Data-Science-Project/blob/e3ae48b0810267859c68b60b8e095331acf1759b/reports/final-report/content/Chapter2.tex) · [Original chart](eda-review-e3ae48b/eda_positives_per_task.png)
+**Evidence** — [Viet’s Chapter 2 update](https://github.com/RainAllDay-vn/Data-Science-Project/blob/e3ae48b0810267859c68b60b8e095331acf1759b/reports/final-report/content/Chapter2.tex) · [Original chart](../reports/final-report/figures/eda_positives_per_task.png)
 
 ---
 
@@ -428,7 +426,7 @@ EasyDict issue #46 names pop. How much does a clue like that matter? We check wh
 
 **Transition** — Now apply both rules. If we lose three quarters of the pairs, do we lose three quarters of the problems too?
 
-**Evidence** — [Viet’s Chapter 2 update](https://github.com/RainAllDay-vn/Data-Science-Project/blob/e3ae48b0810267859c68b60b8e095331acf1759b/reports/final-report/content/Chapter2.tex) · [Original chart](eda-review-e3ae48b/eda_lexical_shortcut.png)
+**Evidence** — [Viet’s Chapter 2 update](https://github.com/RainAllDay-vn/Data-Science-Project/blob/e3ae48b0810267859c68b60b8e095331acf1759b/reports/final-report/content/Chapter2.tex) · [Original chart](../reports/final-report/figures/eda_lexical_shortcut.png)
 
 ---
 
