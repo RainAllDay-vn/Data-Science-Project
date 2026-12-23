@@ -1,6 +1,6 @@
 # From GitHub issues to Python functions
 
-29 slides. Sections follow Chapters 1, 2, 3, 5 and 6 of the [report](../reports/final-report/Report.tex). Chapter 5 describes planned experiments. Slides 15–16 use the reported values from [Viet’s EDA update](eda-review-e3ae48b/README.md).
+33 slides including the closing slide. Sections follow Chapters 1, 2, 3, 5 and 6 of the [report](../reports/final-report/Report.tex). Chapter 5 reports benchmark results and compares hard-negative counts and training set sizes. Slides 15–16 use the reported values from [Viet’s EDA update](eda-review-e3ae48b/README.md).
 
 ---
 
@@ -16,7 +16,7 @@
 
 **Speaker notes**
 
-When someone reports a bug, where should a developer start looking? We will define that search problem, show how we learn from past fixes, compare ways to rank functions and explain how we would test them on unfamiliar projects. We’ll finish with a live demonstration.
+When someone reports a bug, where should a developer start looking? We will define that search problem, show how we learn from past fixes, compare ranking methods on two benchmarks. We’ll finish with a live demonstration.
 
 **Transition** — Let’s start with a real Python issue.
 
@@ -552,7 +552,7 @@ Rare matching terms carry more weight.
 
 **Speaker notes**
 
-BM25 is our proposed lexical baseline. An identifier or exception can point to a useful function when it occurs in only a few candidates. Tokenization matters. For example, splitting a Python name at underscores lets a query match one part of the name. We would fix those choices before testing.
+BM25 is our lexical baseline. An identifier or exception can point to a useful function when it occurs in only a few candidates. Tokenization matters. For example, splitting a Python name at underscores lets a query match one part of the name.
 
 BM25 also adjusts for document length and gives repeated terms diminishing returns.
 
@@ -574,7 +574,7 @@ Rank by cosine similarity in a shared vector space. Reuse function vectors for t
 
 **Speaker notes**
 
-A dense encoder might connect a missing theme setting to a missing dictionary key even when the wording differs. It encodes each side independently, so we can reuse the code vectors. We still need a held-out comparison to learn whether this helps. The mining model, the application checkpoint and this proposed baseline serve different roles.
+A dense encoder might connect a missing theme setting to a missing dictionary key even when the wording differs. It encodes each side independently, so we can reuse the code vectors. We compare pretrained CodeRankEmbed with our fine-tuned version on both benchmarks.
 
 The pretrained baseline receives no further training on these pairs.
 
@@ -584,21 +584,31 @@ The pretrained baseline receives no further training on these pairs.
 
 ---
 
-## Slide 23 — Fine-Tuning and Reranking
+## Slide 23 — Fine-tuning CodeRankEmbed
 
 **On screen**
 
-Training goal for EasyDict #46 · Score pop() above __setattr__().
+Training example from EasyDict #46
 
-Search · Retrieve a shortlist → Score each function jointly with the issue → Reorder.
+Which function should score higher?
 
-A reranker cannot recover a function missing from the shortlist.
+`pop()` > `__setattr__()`
+
+The patch changes pop().
+
+Single-stage retrieval
+
+One model embeds both inputs
+
+The encoder represents the issue and each function separately. We sort all functions by their similarity to the issue.
+
+We fine-tune only the embedding model. Its similarity scores determine the final ranking.
 
 **Speaker notes**
 
-For EasyDict issue #46, the training objective favors pop over __setattr__. We must exclude other known targets for the same issue from negatives. A second model could then examine a small set of candidates in more detail. These are proposed comparisons. The preparation scripts alone do not establish a performance gain.
+The EasyDict issue describes a missing key. We want the encoder to score pop above another method in the same class. The contrastive loss compares the target with mined hard negatives and functions from other examples in the batch. At search time we can reuse the function vectors for a repository snapshot.
 
-**Transition** — How do we test these methods without exposing the answers during training?
+**Transition** — How did we test whether fine-tuning helped?
 
 **Evidence** — Final report §3.4
 
@@ -608,121 +618,229 @@ For EasyDict issue #46, the training objective favors pop over __setattr__. We m
 
 ---
 
-## Slide 24 — Evaluation Protocol
+## Slide 24 — Training and benchmark setup
 
 **On screen**
 
-Split whole repositories before filtering or tuning.
+SweRank training defaults
 
-1. **Training** — Fit the model.
-2. **Validation** — Choose settings on separate projects.
-3. **Test** — Compare models on the same unseen projects.
+| Setting | Default |
+|---|---:|
+| Hard negatives per example | 8 |
+| Batch size | 64 |
+| Maximum length | 1,000 tokens |
+| Optimizer | AdamW |
+| Learning rate | 2 × 10⁻⁵ |
+| Epochs | 2 |
 
-Audit shared identifiers, repeated queries and copied code across splits.
+Test splits
+
+SWE-bench Lite and LocBench V1
+
+Each query uses the issue description. The historical fix identifies the target functions.
+
+We rank files and modules by their first appearance in the function list.
+
+We compare two versions of CodeRankEmbed with BM25, CodeBERT and UniXcoder.
 
 **Speaker notes**
 
-A random pair split could put the same multi-function issue in both training and test. Even a task split can expose project conventions. We will record repository and task IDs, the seed and data versions. Each method gets the same pre-fix snapshot, candidates and labels. We will account separately for tasks with no eligible target.
+We train on filtered SweRank pairs. We could not verify the exact settings for the reported scores. The defaults include multiple negatives ranking loss with scale 20, linear learning-rate decay and seed 42. For evaluation, a module means a class or a standalone function within a file. Two methods of the same class count as one module.
 
-**Transition** — What should count as success when a fix changes several functions?
+**Transition** — What does it take for a prediction to count as correct?
 
-**Evidence** — Final report §5.1
+**Evidence** — Final report §5.1 and Table 5.1
 
 ---
 
-## Slide 25 — Ranking Metrics
+## Slide 25 — How does Acc@K score a multi-function fix?
 
 **On screen**
 
-Illustrative ranking · Targets at positions 2 and 8
+Acc@K counts the share of eligible issues where the first K predictions contain as many targets as possible.
 
-| Metric | Calculation | This query |
-| --- | --- | --- |
-| Reciprocal rank | 1 ÷ 2 | 0.50 |
-| Recall@5 | 1 of 2 targets | 50% |
-| Recall@10 | 2 of 2 targets | 100% |
-| All-positive coverage@10 | Both targets found | Yes |
+Example at K = 5
 
-MRR averages reciprocal rank across queries. Evaluation positions start at 1.
+| Targets in the fix | Targets in the top five | Issue score |
+|---|---|---|
+| 3 functions | 2 of 3 | 0 |
+| 3 functions | 3 of 3 | 1 |
+| 7 functions | 5 of 7 | 1 |
+
+With R distinct targets, a successful issue needs min(K, R) correct predictions in the top K.
 
 **Speaker notes**
 
-These numbers describe one invented ranking. For the full evaluation, we average each measure across eligible queries. A method can score well on the first hit while missing a second function. If the second target fell to position eleven, reciprocal rank would stay the same, recall at ten would halve and full coverage would fall to zero for this issue.
+Each issue earns either zero or one. If a fix changes three functions, finding two in the top five earns zero. If it changes seven, all five predictions must be correct. We exclude issues with no targets at the level we are scoring. Missing predictions count as failures.
 
-Mining ranks start at zero. For this evaluation, the first result is position one.
-
-**Transition** — Which methods will we compare under these rules?
+**Transition** — Start with the function columns on SWE-bench Lite.
 
 **Evidence** — Final report §5.2
 
 ---
 
-## Slide 26 — Comparison of Ranking Methods
+## Slide 26 — SWE-bench Lite results
 
 **On screen**
 
-Planned comparison · Same issues and candidates
+Acc@K by localization level
 
-| Method | What we test |
-| --- | --- |
-| BM25 | How far can shared words take us? |
-| Pretrained encoder | Does vector similarity help beyond keyword matching? |
-| Fine-tuned encoder | Does training on past fixes improve retrieval? |
-| Optional reranker | Does reordering a fixed shortlist help? |
+| Method | File @1 | File @3 | File @5 | Module @5 | Module @10 | Function @5 | Function @10 |
+|---|---|---|---|---|---|---|---|
+| BM25 | 0.4453 | 0.6131 | 0.6971 | 0.5328 | 0.6387 | 0.3832 | 0.5000 |
+| CodeBERT | 0.0036 | 0.0365 | 0.0730 | 0.0000 | 0.0109 | 0.0000 | 0.0073 |
+| UniXcoder | 0.1971 | 0.3358 | 0.3942 | 0.2555 | 0.3358 | 0.1095 | 0.1606 |
+| CodeRankEmbed | 0.5328 | 0.7847 | 0.8504 | 0.7190 | 0.7883 | 0.5219 | 0.6058 |
+| Fine-tuned CodeRankEmbed | 0.6679 | 0.8686 | 0.9088 | 0.7920 | 0.8540 | 0.6533 | 0.7518 |
 
-Report first hit, recall and full coverage. Held-out scores are pending.
+Function Acc@10 rose from 60.58% to 75.18% after fine-tuning, a gain of 14.60 percentage points.
 
 **Speaker notes**
 
-We will compare methods on identical query IDs. For each metric, we will report uncertainty, query counts and the range of candidate pool sizes. A reranker sees only a shortlist, so we will name its first-stage retriever and report the end-to-end result. The report has no completed comparison table yet.
+Compare the bottom two rows. The biggest gain at the three cutoffs shared by both benchmarks comes at function Acc@10. At file Acc@5 the gain is 5.84 percentage points, and at module Acc@10 it is 6.57. The function result means the model met the full success criterion on 75.18% of eligible issues.
 
-**Transition** — How can we separate the effect of filtering from the choice of test examples?
+**Transition** — Does the same pattern hold on LocBench V1?
 
-**Evidence** — Final report §5.3
+**Evidence** — Final report §5.3, Table 5.2
 
 ---
 
-## Slide 27 — Filtering and Label Ablations
+## Slide 27 — LocBench V1 results
 
 **On screen**
 
-Median mining rank changes from 95 to 2. Does training improve?
+Acc@K by localization level
 
-Same model and settings → A before Step 7 vs. B after Step 7 → Same unseen projects, issues, candidates and labels.
+| Method | File @5 | File @10 | Module @10 | Module @15 | Function @10 | Function @15 |
+|---|---|---|---|---|---|---|
+| BM25 | 0.6036 | 0.7089 | 0.5429 | 0.5946 | 0.3857 | 0.4304 |
+| CodeBERT | 0.0786 | 0.1554 | 0.0357 | 0.0679 | 0.0071 | 0.0179 |
+| UniXcoder | 0.3536 | 0.4821 | 0.2786 | 0.3286 | 0.1286 | 0.1482 |
+| CodeRankEmbed | 0.7482 | 0.8054 | 0.6393 | 0.6857 | 0.4732 | 0.5089 |
+| Fine-tuned CodeRankEmbed | 0.8071 | 0.8571 | 0.7286 | 0.7714 | 0.6161 | 0.6571 |
 
-Reserve test issues before filtering. Record training sizes.
+Function Acc@10 rose from 47.32% to 61.61% after fine-tuning, a gain of 14.29 percentage points.
 
 **Speaker notes**
 
-The same scorer helped select these pairs. A better median after selection tells us which examples survived. To test learning, we must keep difficult examples in the evaluation. In separate runs, vary negative selection and test how including test functions or asynchronous code changes label coverage. Also group results by issue completeness. Compare common eligible cases when extraction rules change.
+The function cutoff of ten appears in both benchmarks. On LocBench, the fine-tuned model also gains 5.89 percentage points at file Acc@5 and 8.93 at module Acc@10. Across both benchmarks it leads all 13 comparisons. The aggregate results alone cannot tell us which training choices explain the gains.
 
-**Transition** — If a method misses a target, what should we inspect first?
+**Transition** — How do all five methods compare at function Acc@10?
 
-**Evidence** — Final report §5.4
+**Evidence** — Final report §5.3, Table 5.2
 
 ---
 
-## Slide 28 — Error Analysis
+## Slide 28 — Fine-tuned CodeRankEmbed led all 13 comparisons
 
 **On screen**
 
-- **Extraction** — Was the target in the candidate pool?
-- **Ranking** — Did different wording or a multi-function fix hide it?
-- **Labels** — Did the patch miss useful code or include unrelated edits?
+Function Acc@10 on the test splits
 
-For EasyDict #46, how soon would a developer find EasyDict.pop()?
+| Method | SWE-bench Lite | LocBench V1 |
+| --- | ---: | ---: |
+| Fine-tuned CodeRankEmbed | 75.18% | 61.61% |
+| Pretrained CodeRankEmbed | 60.58% | 47.32% |
+| BM25 | 50.00% | 38.57% |
+| UniXcoder | 16.06% | 12.86% |
+| CodeBERT | 0.73% | 0.71% |
+
+The fine-tuned model beat BM25 by 25.18 percentage points on SWE and 23.04 points on LOC.
 
 **Speaker notes**
 
-We will sample complete misses and partial hits across projects, issue lengths and patch sizes. Reviewers will compare the query, candidates, source and patch and record disagreements. Reviewing only positive labels cannot tell us how many useful functions are missing. We must also inspect unlabeled candidates. These are hypotheses to test, and the audit will determine how often each occurs.
+The previous two tables cover seven comparisons on SWE-bench Lite and six on LocBench V1. Across all 13, pretrained CodeRankEmbed ranked second and BM25 outperformed both UniXcoder and CodeBERT. Here we compare the same cutoff on both benchmarks. On SWE, the fine-tuned model found enough target functions for about three in four issues, compared with one in two for BM25.
 
-**Transition** — Let’s see how a developer would use the ranked list in a live search.
+**Transition** — How much did fine-tuning improve on the strongest baseline?
 
-**Evidence** — Final report §5.5
+**Evidence** — Final report §5.3, Table 5.2
 
 ---
 
-## Slide 29 — Live Demonstration
+## Slide 29 — Fine-tuning helped most at the function level
+
+**On screen**
+
+CodeRankEmbed accuracy at shared cutoffs
+
+| Benchmark | Metric | Pretrained | Fine-tuned | Gain (pp) |
+| --- | --- | ---: | ---: | ---: |
+| SWE-bench Lite | File Acc@5 | 85.04% | 90.88% | +5.84 |
+|  | Module Acc@10 | 78.83% | 85.40% | +6.57 |
+|  | Function Acc@10 | 60.58% | 75.18% | +14.60 |
+| LocBench V1 | File Acc@5 | 74.82% | 80.71% | +5.89 |
+|  | Module Acc@10 | 63.93% | 72.86% | +8.93 |
+|  | Function Acc@10 | 47.32% | 61.61% | +14.29 |
+
+Function Acc@10 rose by more than 14 percentage points on both benchmarks.
+
+**Speaker notes**
+
+Each gain is the fine-tuned score minus the pretrained score in percentage points. On SWE, the gain at function Acc@10 was more than twice the gain at module Acc@10. Several methods can belong to one class, so finding the right class can still leave a developer with several functions to inspect.
+
+**Transition** — Which training choices might explain these gains?
+
+**Evidence** — Final report §5.4, Table 5.3
+
+---
+
+## Slide 30 — Hard negatives per training example
+
+**On screen**
+
+SWE-bench Lite Acc@K (run settings unverified)
+
+| Hard negatives | File @1 | File @3 | File @5 | Module @5 | Module @10 | Function @5 | Function @10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 0.6141 | 0.8276 | 0.8742 | 0.7538 | 0.8176 | 0.6004 | 0.6953 |
+| 4 | 0.6544 | 0.8602 | 0.9030 | 0.7847 | 0.8474 | 0.6402 | 0.7372 |
+| 8 (reference) | 0.6679 | 0.8686 | 0.9088 | 0.7920 | 0.8540 | 0.6533 | 0.7518 |
+
+Function Acc@10 rose from 69.53% with two negatives to 75.18% with eight, up 5.65 points.
+
+**Speaker notes**
+
+The comparison takes the first two, four or eight eligible negatives from the same ranked pool. At function Acc@10, the gap from two to four was 4.19 percentage points. From four to eight it was 1.46 points. Eight negatives led at all seven cutoffs. These are reported comparisons. We could not verify separate training runs for every row.
+
+**Transition** — How does accuracy vary with the share of training tasks?
+
+**Evidence** — Final report §5.5.1, Table 5.4
+
+---
+
+## Slide 31 — Training set size and retrieval accuracy
+
+**On screen**
+
+Acc@K with eight hard negatives per example (run settings unverified)
+
+| Training tasks | SWE-bench Lite File @5 | SWE-bench Lite Module @10 | SWE-bench Lite Function @10 | LocBench V1 File @5 | LocBench V1 Module @10 | LocBench V1 Function @10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 50% | 0.8196 | 0.7312 | 0.6088 | 0.7077 | 0.6140 | 0.4747 |
+| 75% | 0.8942 | 0.8376 | 0.7153 | 0.7924 | 0.7063 | 0.5804 |
+| 100% (reference) | 0.9088 | 0.8540 | 0.7518 | 0.8071 | 0.7286 | 0.6161 |
+
+From half to all training tasks, function Acc@10 rose by 14.30 points on SWE and 14.14 points on LOC.
+
+**Speaker notes**
+
+With half the tasks, function Acc@10 was 60.88% on SWE and 47.47% on LOC. Moving to 75% added 10.65 and 10.57 percentage points, respectively. The last quarter added 3.65 and 3.57 points. The protocol uses nested subsets with seed 42, keeps each task’s pairs together and fixes the number of optimizer steps and batch size. The run settings remain unverified.
+
+**Transition** — The benchmarks use issue descriptions. In the live demo, we use the pull request title and description to search the code before the fix.
+
+**Evidence** — Final report §5.5.2, Table 5.5
+
+---
+
+## Slide 32 — Live Demonstration
+
+---
+
+## Slide 33 — Thank You
+
+**Speaker notes**
+
+Thank you for listening. We are happy to answer any questions or discuss our approach and findings.
 
 -----
 Some notes for the pipeline presenter professor may ask later: 

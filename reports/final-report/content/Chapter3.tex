@@ -25,7 +25,7 @@ Here $\operatorname{tf}(t,d_f)$ is the frequency of token $t$ in $d_f$, $|d_f|$ 
 
 Lexical matching is a useful comparison because issue reports can name paths, exceptions, APIs, or identifiers appearing in the source. Its score depends on how those strings are represented: splitting snake case or camel case, retaining punctuation and case, and including paths or comments can change overlap and document length. Conversely, an issue may describe a symptom using different words from the implementation. These are motivations for comparison, not measured advantages in this dataset.
 
-The project goal and progress report name BM25 as a baseline, but the inspected sources do not establish a project-specific implementation or its settings. Accordingly, the equation specifies a conventional family rather than an asserted completed run. A fair comparison should use the same snapshot and candidate universe as dense retrieval, with any differences in query construction documented.
+Chapter~\ref{ch:evaluation} reports BM25 scores for SWE and LOC. The exact implementation, tokenization and parameter settings for these runs remain undocumented. Reproducing the comparison requires these settings and confirmation that all methods used the same queries and candidate pools.
 
 \section{Pretrained Code Embeddings}
 \label{sec:methods-embeddings}
@@ -41,35 +41,36 @@ The application implements this scoring pattern with the shared dense-retrieval 
 
 The wrapper defaults to batches of 28 and sets the SentenceTransformer maximum sequence length to 1,024 tokens. It selects CUDA when available and otherwise CPU; on CUDA its default requests half precision. The wrapper delegates tokenization, truncation at the configured limit, and pooling to the loaded SentenceTransformer and checkpoint configuration: it does not specify a pooling algorithm in this code. Function embeddings can be cached for a repository and commit; caching changes computation reuse, not the scoring definition.
 
-Model names in the project sources refer to different intentions or configurations. \texttt{GOAL.md} proposes a CodeBERT-based dual encoder, and the manifest-generation description refers to CodeBERT mining; the current mining code instead defaults to \path{cornstack/CodeRankEmbed}. The app README identifies the deployed fine-tune with a CodeRankEmbed base. These statements do not establish which checkpoint was used in an earlier mining or training run, nor do the names alone prove model equivalence.
+The current mining code defaults to \path{cornstack/CodeRankEmbed}. Earlier artifacts identify CodeBERT as the mining model, so the checkpoint used to create the historical negative pools remains uncertain. The model fine-tuned for the localization experiments is CodeRankEmbed.
 
-\section{Fine-Tuning and Reranking}
+\section{Fine-Tuning the Embedding Model}
 \label{sec:methods-finetuning}
 
-Contrastive fine-tuning is proposed to adapt a dense retriever using issue--function positives and challenging negatives. Conceptually, an objective would encourage a positive to score above sampled negatives for the same query, so that the learned ordering reflects the localization task. This description does not specify a completed objective or establish any performance gain.
+We fine-tuned CodeRankEmbed to bring an issue description closer to the functions modified by its fix in the shared embedding space. The same model encodes the issue and the code separately. Fine-tuning changes these representations while preserving the similarity scoring rule in Equation~\ref{eq:methods-cosine}.
 
-The available mining and filtering code defines a narrower, verifiable preparation procedure. Hard-negative mining scores a positive together with its candidate negatives and computes each rank as the number of candidates with a strictly higher score; ties can consequently share a zero-based rank. Under default quality-filtering settings, a row is retained only if its positive rank lies in $[0,10]$ inclusive and at least one negative has rank in $[3,25]$ inclusive. Only negatives in the latter interval are retained. These are rank-based selections from a mined candidate pool, not independent proof that all selected negatives are irrelevant. A hard negative is challenging under the mining scorer, and an unmodified function can still be relevant. The rank filter changes which examples enter subsequent training and should be reported when comparing filtered and unfiltered data.
+\paragraph{Selecting training examples.}
+For each positive function, Step~6 scores it alongside other functions from the same repository snapshot. A candidate's zero-based rank counts the candidates with strictly higher scores, so ties share a rank. Step~7 retains a pair when its positive has rank 0--10 and at least one negative has rank 3--25, inclusive. Only negatives in that interval remain eligible. These cutoffs determine the training examples. At inference, all eligible functions in the snapshot compete for a place in the results.
 
-A second stage could rerank a shortlist produced by a first-stage retriever. A conventional cross-encoder would jointly process a query and each shortlisted function and reorder the shortlist by its pairwise score. Such joint processing is a conceptual alternative; the listwise preparation script implements data preparation for a listwise prompt, not that cross-encoder or an inference pipeline. A reranker cannot recover a relevant function missing from its input shortlist, so shortlist coverage and final ordering must be evaluated separately.
+\paragraph{Contrastive training.}
+Each training example contains an issue, a positive function and mined hard negatives. The multiple negatives ranking loss also uses functions from other examples in the batch as alternatives. It encourages the model to assign the positive a higher similarity to the query than competing functions. For example, the pin-mode issue in Table~\ref{tab:data-example} requires distinguishing the setter from a getter that shares many of its identifiers. An unchanged function may still aid diagnosis, so these training labels reflect the historical edit rather than every useful location.
 
-The listwise preparation script reads filtered examples and skips rows with fewer than five negative codes. Tied score ranks can map to duplicate positions: dictionary entries may overwrite one another and a missing consecutive key can raise an error. Before using its artifacts, fix the implementation to assign unique positional identifiers and validate them; there is no evidence here that historical outputs encountered this failure. Its default window size is ten: it samples negatives when necessary, combines them with one positive, and by default shuffles presentation positions. It creates a prompt containing the issue and tagged function snippets, together with a target ordering that puts the positive first and randomly orders the negatives. Alternative responses place a negative first; their presence does not establish that any preference optimization or other training was performed. The default evaluation boundary is $\lfloor 0.01N\rfloor$ input indices, computed before shuffling $N$ rows. Rows with fewer than five negatives are then skipped and allocation uses the original shuffled index, so emitted evaluation examples need not comprise 1\% and small inputs can yield zero. Report actual emitted counts; this is not a repository-separated split.
+\paragraph{Single-stage retrieval.}
+For a new query, the model scores each candidate by embedding similarity. Sorting these scores directly produces the final function ranking. The file and module rankings in Chapter~\ref{ch:evaluation} follow the first occurrence of each file or module in that list. All three levels therefore use the same function scores.
 
-This script defaults to 1,024 tokens per code snippet and a 16,384-token content threshold, but the snippet limit is hard-coded inside the constructor. Its overlength-query branch converts the last code-token buffer rather than the trimmed query tokens, so the intended query truncation is not reliably implemented. These limitations must be resolved and the resulting artifacts inspected before describing the preparation as a validated reranker training pipeline. The tokenizer default in this preparation script is \texttt{cornstack/CodeRankLLM}; it is not evidence of a trained reranker checkpoint.
+Table~\ref{tab:methods-comparison} groups the five evaluated methods by how they represent the query and code. The comparison between pretrained and fine-tuned CodeRankEmbed keeps the embedding architecture fixed.
 
-Table~\ref{tab:methods-comparison} summarizes the four retrieval and ranking approaches discussed in this chapter, comparing their scoring mechanisms and main strengths.
 \begin{table}[htbp]
 \centering
-\caption{Comparison of localization methods}
+\caption{Retrieval methods evaluated on SWE-bench Lite and LocBench V1.}
 \label{tab:methods-comparison}
 \small
-\begin{tabular}{p{0.18\linewidth}p{0.38\linewidth}p{0.37\linewidth}}
+\begin{tabularx}{\linewidth}{@{}p{0.23\linewidth}p{0.31\linewidth}X@{}}
 \toprule
-Method & Scoring / Mechanism & Main Strength \\
+Approach & Models & Basis for ranking \\
 \midrule
-BM25 & Exact token overlap with IDF and length normalization & Fast, interpretable; matches exact names, paths, and APIs \\
-Dense retrieval & Cosine similarity of bi-encoder query and function vectors & Semantic matching; function vectors can be precomputed \\
-Fine-tuning & Contrastive adaptation using mined hard negatives & Tailors embeddings to issue--function localization \\
-Reranking & Joint query--shortlist scoring (pairwise or listwise) & Finer interaction across shortlisted candidates \\
+Lexical retrieval & BM25 & Shared terms weighted by rarity, frequency and document length. \\
+Pretrained embeddings & CodeBERT, UniXcoder, CodeRankEmbed & Similarity between query and function representations from pretrained models. \\
+Fine-tuned embeddings & Fine-tuned CodeRankEmbed & Similarity after contrastive training on issue--function pairs and hard negatives. \\
 \bottomrule
-\end{tabular}
+\end{tabularx}
 \end{table}

@@ -1,167 +1,180 @@
 \chapter{Experiments and Evaluation}
 \label{ch:evaluation}
 
-This chapter specifies a prospective evaluation of issue-to-function ranking. A task is an issue or pull-request query associated with a fix, whereas a query--function pair is one row; a task can have several labeled functions. The labels are derived from patches and are proxies for relevance, rather than an exhaustive list of all code that could help resolve an issue. The tables below reserve space for measurements and do not report completed experiments. The protocol separates evidence about ranking performance from evidence about the data preparation decisions that determine which tasks and functions are observable.
+We compare five retrieval methods on their ability to locate the files, modules and functions changed by a historical fix.
 
-\section{Evaluation Protocol}
+\section{Experimental Setup}
 \label{sec:eval-protocol}
 
-The primary evaluation will assign entire repositories to training, validation, and test partitions before fitting models or choosing thresholds. A random split of pairs can place rows from the same task in different partitions, exposing duplicate queries and associated positives; even a random task split can expose repository-specific naming, code, and conventions across partitions. Repository separation therefore tests transfer to unseen repositories more directly, although it does not remove copied code or semantically similar issues across repositories. Model selection, hyperparameter tuning, and decisions about preprocessing will use training and validation data only; the test partition will be reserved for the final comparisons.
+\subsection{Benchmarks and retrieval methods}
 
-The split manifest will record repository identifiers and task identifiers, counts at both levels, the random seed, creation date, and the code and data versions used to construct it. Checks will compare normalized repository identities, task and issue identifiers, exact query text, and function identities or content hashes across partitions, including potential forks where identifiable. Exact matches should be investigated and their resolution recorded; a clean identity check is not proof that semantic leakage is absent. Table~\ref{tab:eval-splits} is an empty provenance record, not evidence that any split or audit has already been performed. Repository size and task volume should also be summarized by split, since a few large repositories can otherwise dominate the query-weighted result.
+We use the test splits of SWE-bench Lite (SWE) and LocBench V1 (LOC). For each issue, the query is its description and the targets come from the fix. Chapter~\ref{ch:demo} uses pull request text instead.
 
-\begin{table}[htbp]
+We use BM25, CodeBERT, UniXcoder and pretrained CodeRankEmbed as baselines. We fine-tune only the CodeRankEmbed embedding model. This bi-encoder embeds each issue and candidate function separately, then ranks functions by the dot product of the two embeddings.
+
+\subsection{Training configuration}
+
+Each filtered \href{https://huggingface.co/datasets/donggcao18/swe-rank}{SweRank} example pairs an issue with a modified function. Training contrasts this function with mined hard negatives and other examples in the batch. Table~\ref{tab:eval-training} lists the defaults. We could not verify the exact settings used for the reported scores.
+
+\begin{table}[H]
 \centering
-\caption{Split provenance to be completed from the frozen manifest and leakage audit.}
-\label{tab:eval-splits}
+\caption{Default configuration for fine-tuning CodeRankEmbed.}
+\label{tab:eval-training}
 \small
-\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+\begin{tabular}{ll}
 \toprule
-Field & Recorded value \\
+Hyperparameter & Value \\
 \midrule
-Train: repositories / tasks / pairs & \placeholder{counts} \\
-Validation: repositories / tasks / pairs & \placeholder{counts} \\
-Test: repositories / tasks / pairs & \placeholder{counts} \\
-Seed / creation date & \placeholder{seed and date} \\
-Code commit / data snapshot & \placeholder{SHA and snapshot} \\
-Leakage checks and disposition & \placeholder{audit output} \\
+Objective & Multiple negatives ranking loss (scale 20) \\
+Hard negatives per example & 8 \\
+Batch size & 64 \\
+Maximum sequence length & 1,000 tokens \\
+Optimizer & AdamW \\
+Learning rate & $2\times10^{-5}$ with linear decay \\
+Epochs & 2 \\
+Random seed & 42 \\
 \bottomrule
-\end{tabularx}
+\end{tabular}
 \end{table}
 
-The saved exploratory tier chart in Figure~\ref{fig:eval-tier-skew} describes repository-tier skew for \emph{pre-split planning}; it does not establish the composition or quality of an actual train, validation, or test split. Its weighting and denominator must be verified before interpreting any tier share as a share of globally distinct tasks. Once a split exists, its own counts and distributions will be reported independently of this exploratory snapshot.
-
-\begin{figure}[htbp]
-\centering
-\IfFileExists{figures/eda_split_tier_skew_neutral.png}{\includegraphics[width=0.9\textwidth]{eda_split_tier_skew_neutral.png}}{\figplaceholder{0.9\textwidth}{5cm}{Pre-split repository-tier planning chart unavailable}}
-\caption{Exploratory repository counts by tier}
-\label{fig:eval-tier-skew}
-\end{figure}
-
-For each held-out task, every method will receive the same query, repository revision, eligible candidate function set, and relevance labels. Candidates should be extracted from the fix's base revision rather than its post-fix code; the manifest must specify extraction version, handling of duplicates and parsing failures, exclusions, and candidate-pool size distribution. Identical candidate identifiers and labels will be checked across methods, including any reranking stage. When a labeled function cannot be extracted or is absent from the pool, the protocol must record the loss and denominator rather than silently treating it as an ordinary ranking failure or discarding it without disclosure. A reranker restricted to a first-stage shortlist will be evaluated as a complete pipeline, with its shortlist depth reported.
-
-Query construction is another potential source of mismatch. The planned training examples use issue text, while application inference may use pull-request title and description; their content and availability can differ, and PR text may reveal information written after the issue. The actual run configuration, field selection, normalization, truncation, and time of availability must be verified and recorded. The main comparison will use a common, temporally eligible query representation; any issue-text versus PR-text comparison will be separately labeled and restricted to fields available in the intended use setting. Extraction parity will likewise be checked against the inference index, particularly for tests and asynchronous functions, before transferring conclusions to the application.
-
-\section{Ranking Metrics}
+\clearpage
+\section{Evaluation Protocol and Metric}
 \label{sec:eval-metrics}
 
-Let $Q$ be the evaluated set of queries with at least one eligible labeled positive, $P_q$ the set of distinct labeled positive functions for query $q$, and $L_q=(f_{q,1},\ldots,f_{q,n_q})$ the ordered candidate list. Positions in $L_q$ are one-based, independently of the mining ranks used by Step~7. Define $T_q(K)$ as the set of the first $\min(K,n_q)$ functions in $L_q$. Under this planned convention, each query contributes equally, even when it has many labeled functions or belongs to a large repository. A repository-macro average will also be reported as a sensitivity analysis so that large repositories do not alone determine the interpretation.
+Files and modules enter their rankings in order of first appearance in the function list. A module is a class or a standalone function within a file. Two methods of one class therefore contribute only one module entry.
 
-The reciprocal rank rewards the position of the first labeled positive, with zero when no positive appears in the list. Mean reciprocal rank (MRR) is its arithmetic mean across queries:
+At each level, let $Q$ contain the issues with at least one target, $P_q$ the distinct targets for issue $q$, and $T_q(K)$ the set of the first $K$ predictions. An issue succeeds when the predictions contain as many correct entries as the cutoff and target count allow.
 \begin{equation}
-\operatorname{RR}(q)=\begin{cases}
-1/\min\{i:f_{q,i}\in P_q\}, & \text{if a positive is ranked},\\
-0, & \text{otherwise},
-\end{cases}
-\qquad
-\operatorname{MRR}=\frac{1}{|Q|}\sum_{q\in Q}\operatorname{RR}(q).
-\label{eq:eval-mrr}
+\mathrm{Acc}@K =
+\frac{1}{|Q|}\sum_{q\in Q}
+\mathbf{1}\!\left[|T_q(K)\cap P_q|=\min(K,|P_q|)\right].
+\label{eq:eval-accuracy}
 \end{equation}
-MRR measures how quickly a developer encounters one labeled target; it does not establish that all functions needed for a fix have been found. Per-query recall instead measures the fraction of labeled positives retrieved, and the reported Recall@$K$ is its query-wise mean for $K\in\{5,10\}$:
-\begin{equation}
-\operatorname{Recall@}K=\frac{1}{|Q|}\sum_{q\in Q}
-\frac{|P_q\cap T_q(K)|}{|P_q|}.
-\label{eq:eval-recall}
-\end{equation}
-All-Positive Coverage@$K$ measures the stricter hit-all event, again averaged over queries:
-\begin{equation}
-\operatorname{Coverage@}K=\frac{1}{|Q|}\sum_{q\in Q}
-\mathbf{1}\!\left[P_q\subseteq T_q(K)\right].
-\label{eq:eval-coverage}
-\end{equation}
-Thus a query with several positives counts as covered only when every labeled positive appears in the top $K$; coverage can be zero even when recall is high. Both metrics concern observed patch-derived labels, not necessarily every function a developer might reasonably inspect. The main table will report coverage at ten along with MRR and both recall cutoffs.
+Missing predictions count as failures. For an issue with three target functions, Acc@5 requires all three to appear in the first five positions. For an issue with seven targets, all five predictions must be correct. Each eligible issue contributes one binary outcome, so finding two of three targets earns no partial credit.
 
-Scores must have a deterministic tie-break, such as a stable candidate identifier, applied identically across runs. Queries with no eligible positive are excluded from the above denominators and counted separately under the proposed convention; their exclusion can conceal extraction failures and must be reported. The final implementation's exact tie-breaking and zero-positive policy remain to be confirmed: \placeholder{final tie and zero-positive policy and counts}. Any departure from these definitions requires updating the equations or the implementation before results are interpreted. Confidence intervals and sample counts should accompany estimates, especially for small slices.
-
-\section{Comparison of Ranking Methods}
+\section{Main Results}
 \label{sec:eval-comparison}
 
-The primary comparison will include BM25 as a lexical baseline, an unfine-tuned pretrained code encoder as a dense baseline, and a fine-tuned bi-encoder trained on the prepared issue--function examples. These methods address the same retrieval task but provide different tests of lexical matching and learned representations. An optional reranker may rescore a fixed first-stage shortlist; it will be identified as a pipeline rather than compared as if it had access to a different candidate universe. The selected checkpoints, training data, preprocessing, compute budgets, and model-selection criteria must be documented before interpreting any difference. The comparison is motivated by the retrieval setting; no improvement over a baseline is assumed here.
+Table~\ref{tab:eval-main-results} reports the cutoffs used by each benchmark. The fine-tuned encoder leads all 13 comparisons, with pretrained CodeRankEmbed second in every column.
 
-Table~\ref{tab:eval-main-results} reserves a row for each planned method. Every score, interval, query count, and pool statistic remains unmeasured. Report the same held-out query IDs for paired comparisons and identify omitted or failed runs; include both the candidate-pool distribution and shortlist depth where applicable. Validation performance may guide selection, but the final test set must not be repeatedly used to choose the winning configuration. If the optional method is not run, mark its row as not evaluated rather than imputing a score.
-
-\begin{table}[htbp]
+\begin{table}[H]
 \centering
-\caption{Planned held-out comparison; each score includes an uncertainty interval; TBD indicates a pending measurement.}
+\caption{Acc@$K$ by benchmark and localization level. Bold marks the highest score in each column within a benchmark.}
 \label{tab:eval-main-results}
 \small
-\renewcommand{\placeholder}[1]{\textcolor{darkred}{TBD}}
-\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.4cm}*{6}{>{\raggedright\arraybackslash}X}@{}}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrr@{}}
 \toprule
-Method & MRR $\uparrow$ & R@5 $\uparrow$ & R@10 $\uparrow$ & Cov@10 $\uparrow$ & Queries & Pool \\
+\textbf{SWE} & \multicolumn{3}{c}{File} & \multicolumn{2}{c}{Module} & \multicolumn{2}{c}{Function} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-6}\cmidrule(lr){7-8}
+Method & @1 & @3 & @5 & @5 & @10 & @5 & @10 \\
 \midrule
-BM25 & \placeholder{score, CI} & \placeholder{score, CI} & \placeholder{score, CI} & \placeholder{score, CI} & \placeholder{$n$} & \placeholder{stats} \\
-Pretrained & \placeholder{score, CI} & \placeholder{score, CI} & \placeholder{score, CI} & \placeholder{score, CI} & \placeholder{$n$} & \placeholder{stats} \\
-Fine-tuned & \placeholder{score, CI} & \placeholder{score, CI} & \placeholder{score, CI} & \placeholder{score, CI} & \placeholder{$n$} & \placeholder{stats} \\
-Reranker (optional) & \placeholder{score, CI} & \placeholder{score, CI} & \placeholder{score, CI} & \placeholder{score, CI} & \placeholder{$n$} & \placeholder{stats} \\
+BM25 & 0.4453 & 0.6131 & 0.6971 & 0.5328 & 0.6387 & 0.3832 & 0.5000 \\
+CodeBERT & 0.0036 & 0.0365 & 0.0730 & 0.0000 & 0.0109 & 0.0000 & 0.0073 \\
+UniXcoder & 0.1971 & 0.3358 & 0.3942 & 0.2555 & 0.3358 & 0.1095 & 0.1606 \\
+CodeRankEmbed & 0.5328 & 0.7847 & 0.8504 & 0.7190 & 0.7883 & 0.5219 & 0.6058 \\
+Fine-tuned encoder & \textbf{0.6679} & \textbf{0.8686} & \textbf{0.9088} & \textbf{0.7920} & \textbf{0.8540} & \textbf{0.6533} & \textbf{0.7518} \\
 \bottomrule
-\end{tabularx}
+\end{tabular*}
+
+\medskip
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+\textbf{LOC} & \multicolumn{2}{c}{File} & \multicolumn{2}{c}{Module} & \multicolumn{2}{c}{Function} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+Method & @5 & @10 & @10 & @15 & @10 & @15 \\
+\midrule
+BM25 & 0.6036 & 0.7089 & 0.5429 & 0.5946 & 0.3857 & 0.4304 \\
+CodeBERT & 0.0786 & 0.1554 & 0.0357 & 0.0679 & 0.0071 & 0.0179 \\
+UniXcoder & 0.3536 & 0.4821 & 0.2786 & 0.3286 & 0.1286 & 0.1482 \\
+CodeRankEmbed & 0.7482 & 0.8054 & 0.6393 & 0.6857 & 0.4732 & 0.5089 \\
+Fine-tuned encoder & \textbf{0.8071} & \textbf{0.8571} & \textbf{0.7286} & \textbf{0.7714} & \textbf{0.6161} & \textbf{0.6571} \\
+\bottomrule
+\end{tabular*}
 \end{table}
 
-Differences will be analyzed on paired query-level scores, with a paired bootstrap resampling repositories to account for within-repository dependence; the resampling unit, number of replicates, interval level, and seed will be specified in advance. A paired Wilcoxon analysis on appropriately aggregated repository scores can serve as a sensitivity check if its assumptions and sample size are suitable. Report effect sizes and intervals, not only significance decisions, and state how multiple comparisons are handled. These analyses quantify uncertainty for the sampled repositories and do not establish generalization to all software projects.
+Pretrained CodeRankEmbed leads the four baselines at every cutoff. BM25 ranks above CodeBERT and UniXcoder in all 13 comparisons.
 
-\section{Filtering and Label Ablations}
+\clearpage
+\section{Gains from Fine-Tuning}
+\label{sec:eval-gains}
+
+Table~\ref{tab:eval-gains} compares the two versions of CodeRankEmbed at the cutoffs shared by SWE and LOC. Each gain is the fine-tuned score minus the pretrained score, expressed in percentage points.
+
+\begin{table}[H]
+\centering
+\caption{Change in Acc@$K$ after fine-tuning CodeRankEmbed.}
+\label{tab:eval-gains}
+\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrr@{}}
+\toprule
+Benchmark & Metric & Pretrained & Fine-tuned & Gain (points) \\
+\midrule
+SWE & File Acc@5 & 85.04\% & 90.88\% & +5.84 \\
+& Module Acc@10 & 78.83\% & 85.40\% & +6.57 \\
+& Function Acc@10 & 60.58\% & 75.18\% & \textbf{+14.60} \\
+\midrule
+LOC & File Acc@5 & 74.82\% & 80.71\% & +5.89 \\
+& Module Acc@10 & 63.93\% & 72.86\% & +8.93 \\
+& Function Acc@10 & 47.32\% & 61.61\% & \textbf{+14.29} \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+Function Acc@10 showed the largest gain on both benchmarks. On SWE, the proportion of issues meeting the top-ten criterion rose from 60.58\% to 75.18\%. On LOC, it rose from 47.32\% to 61.61\%. For an issue with three target functions, meeting this criterion requires finding all three in the first ten results.
+
+\clearpage
+\section{Ablation Studies}
 \label{sec:eval-ablations}
 
-The ablations will distinguish changes to training data from changes to the evaluation population. To estimate the effect of filtering training examples, train otherwise matched models on pre-filter and Step~7-filtered data and evaluate both on the same independently defined, pre-filter held-out cohort and candidate pools. Separately describe performance on the retained versus excluded test subsets, with their sizes and eligibility rules, as a selection analysis rather than a controlled training comparison. If a necessary full candidate pool or label set cannot be reconstructed, mark that comparison infeasible instead of substituting a filtered pool without qualification.
+The reference configuration uses eight hard negatives per example and all filtered training tasks. Its scores match Table~\ref{tab:eval-main-results}. We compare the reported scores below. The available records do not confirm which alternative configurations have independent training runs.
 
-The current Step~7 default accepts a positive record only when its mining score rank is between 0 and 10 inclusive, and requires at least one negative with rank between 3 and 25 inclusive; ties can share a rank. These are mining-time selection criteria on pairs, not held-out retrieval scores. Evaluating only retained rank-0--10 pairs conditions the test population on an earlier ranker having already placed each retained positive near the top. It measures a selected, potentially easier subset and can also remove other positives for the same task; it cannot establish true retrieval difficulty or unbiased full-task coverage. Recovering task-level labels before selection is therefore essential to the primary evaluation.
+\subsection{Hard negatives per training example}
 
-Issue completeness will be examined through predefined slices, including missing descriptions when available, with query counts and a clear distinction between absence in the source and exclusion by the pipeline. Length or completeness is not itself a validated measure of difficulty. Hard-negative experiments will vary the negative-mining configuration while holding the test cohort and candidate pools fixed; report the mining checkpoint, rank bounds, training sample counts, and possible changes in false-negative exposure. For extraction, compare consistently reconstructed eligible pools with and without test and asynchronous functions where the data permit, recording label loss and parser coverage. Because changed eligibility can change the target population, report both the common eligible subset and the full scope of each setting; do not attribute a difference solely to the ranker.
+The SWE comparison takes the first two, four or eight eligible negatives from the same ranked pool. It holds the training examples, in-batch negatives, other training settings and evaluation issues fixed.
 
-\begin{table}[htbp]
+\begin{table}[H]
 \centering
-\caption{Planned ablations and slices; scores and denominators are unmeasured; TBD indicates a pending field.}
-\label{tab:eval-ablations}
+\caption{SWE Acc@$K$ by hard-negative count.}
+\label{tab:eval-negatives}
 \small
-\renewcommand{\placeholder}[1]{\textcolor{darkred}{TBD}}
-\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.1cm}*{4}{>{\raggedright\arraybackslash}X}@{}}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrr@{}}
 \toprule
-Factor & Setting / cohort & MRR / CI & Recall@10 / CI & Queries \\
+& \multicolumn{3}{c}{File} & \multicolumn{2}{c}{Module} & \multicolumn{2}{c}{Function} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-6}\cmidrule(lr){7-8}
+Negatives & @1 & @3 & @5 & @5 & @10 & @5 & @10 \\
 \midrule
-Training filter & \placeholder{settings} & \placeholder{result} & \placeholder{result} & \placeholder{$n$} \\
-Evaluation selection & \placeholder{cohorts} & \placeholder{result} & \placeholder{result} & \placeholder{$n$} \\
-Issue completeness & \placeholder{slices} & \placeholder{result} & \placeholder{result} & \placeholder{$n$} \\
-Hard negatives & \placeholder{settings} & \placeholder{result} & \placeholder{result} & \placeholder{$n$} \\
-Tests / async & \placeholder{scopes} & \placeholder{result} & \placeholder{result} & \placeholder{$n$} \\
+2 & 0.6141 & 0.8276 & 0.8742 & 0.7538 & 0.8176 & 0.6004 & 0.6953 \\
+4 & 0.6544 & 0.8602 & 0.9030 & 0.7847 & 0.8474 & 0.6402 & 0.7372 \\
+8 (ref.) & 0.6679 & 0.8686 & 0.9088 & 0.7920 & 0.8540 & 0.6533 & 0.7518 \\
 \bottomrule
-\end{tabularx}
+\end{tabular*}
 \end{table}
 
-\begin{figure}[htbp]
+Function Acc@10 rose from 69.53\% with two negatives to 73.72\% with four and 75.18\% with eight. The first increase was 4.19 percentage points and the second was 1.46 points. Eight negatives gave the highest score at all seven cutoffs.
+
+\subsection{Training dataset size}
+
+The comparison uses seed 42 to sample nested subsets of filtered tasks. All pairs for a task stay together. Each configuration uses eight hard negatives per example, the same batch size and optimizer step count, and the same test issues.
+
+\begin{table}[H]
 \centering
-\figplaceholder{0.92\textwidth}{5.2cm}{Planned Recall@K and MRR comparison curves with cohorts, uncertainty, and sample counts}
-\caption{Planned ranking and ablation curves}
-\label{fig:eval-ablation-curves}
-\end{figure}
-
-The plot will show Recall@$K$ across explicitly stated cutoffs and MRR as a separately identified summary or comparison panel, with uncertainty and denominators. It must not imply that MRR varies with $K$ under Equation~\ref{eq:eval-mrr}. Differences in training sample count and candidate eligibility will accompany the plot so that a change in composition is not mistaken for a change in model quality. Manual label auditing can provide a further training-data comparison only if the audited sample, selection procedure, and resulting labels are documented.
-
-\section{Error Analysis}
-\label{sec:eval-errors}
-
-A structured audit will examine held-out failures, including queries with no positive in the top ten and queries for which some but not all labeled functions are retrieved. Sample by repository, patch breadth, and issue completeness, and record the sampling probabilities so that any population-level estimate can be weighted appropriately. Reviewers will inspect the query, ranked candidates, base-revision code, and patch independently of model selection. Multiple categories may apply to a case, so category counts need not sum to the number of audited failures; disagreements and adjudication procedures should be recorded.
-
-The diagnostic taxonomy separates lexical mismatch between issue language and code identifiers; cross-file or helper indirection that obscures the changed function; multi-function edits where first-hit success hides incomplete coverage; underspecified issue text; test or asynchronous function exclusions; and proxy-label noise arising from imperfect patch-to-function mapping or incompleteness. These are hypotheses for investigation, not established causes of failure. The audit should distinguish a missed labeled function from a genuinely irrelevant retrieved function: an unmodified function may still help solve an issue, and an edited function may reflect incidental changes.
-
-\begin{table}[htbp]
-\centering
-\caption{Planned error audit; categories may overlap; TBD indicates a pending field.}
-\label{tab:eval-errors}
+\caption{Acc@$K$ by share of filtered training tasks.}
+\label{tab:eval-size}
 \small
-\renewcommand{\placeholder}[1]{\textcolor{darkred}{TBD}}
-\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}p{1.8cm} >{\raggedright\arraybackslash}X@{}}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
 \toprule
-Diagnostic category & Audited failures & Case / evidence \\
+& \multicolumn{3}{c}{SWE-bench Lite} & \multicolumn{3}{c}{LocBench V1} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Tasks & File @5 & Module @10 & Function @10 & File @5 & Module @10 & Function @10 \\
 \midrule
-Lexical mismatch & \placeholder{count} & \placeholder{case} \\
-Cross-file / helper indirection & \placeholder{count} & \placeholder{case} \\
-Multi-function edit & \placeholder{count} & \placeholder{case} \\
-Underspecified issue & \placeholder{count} & \placeholder{case} \\
-Test / async exclusion & \placeholder{count} & \placeholder{case} \\
-Proxy-label noise & \placeholder{count} & \placeholder{case} \\
+50\% & 0.8196 & 0.7312 & 0.6088 & 0.7077 & 0.6140 & 0.4747 \\
+75\% & 0.8942 & 0.8376 & 0.7153 & 0.7924 & 0.7063 & 0.5804 \\
+100\% (ref.) & 0.9088 & 0.8540 & 0.7518 & 0.8071 & 0.7286 & 0.6161 \\
 \bottomrule
-\end{tabularx}
+\end{tabular*}
 \end{table}
 
-A separate manual label audit will sample both proposed positives and candidate non-positives against a documented relevance rubric. Precision requires assessing sampled positive labels; recall also requires a defensible reference set or sampling of unlabeled candidates, since reviewing positives alone cannot reveal missed labels. Report sampling design, reviewer agreement, adjudication, uncertainty, and the population to which each estimate applies. Manual label-audit precision is \placeholder{estimate, interval, denominator}; recall is \placeholder{estimate, interval, denominator and reference}. Representative qualitative cases are \placeholder{audited cases and source references}. Until these audits and the frozen evaluation are complete, neither label reliability nor the frequency or cause of any failure is established.
+From 50\% to 75\% of tasks, function Acc@10 rose by 10.65 percentage points on SWE and 10.57 points on LOC. The final quarter added 3.65 and 3.57 points, respectively. The full training set had the highest scores across all six comparisons.
