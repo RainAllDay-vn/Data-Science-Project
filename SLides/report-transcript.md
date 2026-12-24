@@ -1,6 +1,6 @@
 # From GitHub issues to Python functions
 
-33 slides including the closing slide. Sections follow Chapters 1, 2, 3, 5 and 6 of the [report](../reports/final-report/Report.tex). Chapter 5 reports benchmark results and compares hard-negative counts and training set sizes. Slides 15–16 use the reported values from [Viet’s EDA update](eda-review-e3ae48b/README.md).
+The HTML deck has 30 slides including the closing slide. This transcript has 31 entries because the introduction uses a different slide sequence. Sections follow Chapters 1, 2, 3, 5 and 6 of the [report](../reports/final-report/Report.tex). Chapter 5 reports benchmark results and compares hard-negative counts and training set sizes. Slides 15–16 use the reported values from [Viet’s EDA update](eda-review-e3ae48b/README.md).
 
 ---
 
@@ -11,8 +11,8 @@
 1. Problem Introduction and Problem Definition (02–04)
 2. Data Collection and EDA (05–19)
 3. Methodology (20–23)
-4. Experiments and Evaluation (24–28) 
-5. Live Demonstration (29)
+4. Experiments and Evaluation (24–29)
+5. Live Demonstration (30)
 
 **Speaker notes**
 
@@ -538,21 +538,40 @@ The function pool defines what a method can find. If a parser missed a method or
 
 ## Slide 21 — BM25 Lexical Retrieval
 
+*Slide 20 in the HTML deck.*
+
 **On screen**
 
-Issue #46 · `pop(k, d)` fails with AttributeError.
+BM25 scores function $f$ by summing the contributions of distinct terms $t$ in issue $q$.
 
-Candidate · `EasyDict.pop`
+$$
+s_{\mathrm{BM25}}(q,f) = \sum_{t \in \operatorname{uniq}(q)}
+\operatorname{IDF}(t)\,
+\frac{\operatorname{tf}(t,d_f)(k_1+1)}
+{\operatorname{tf}(t,d_f)+k_1\left(1-b+b\frac{|d_f|}{\operatorname{avgdl}}\right)}
+$$
 
-Symptom only · “The app crashes when no theme is set.”
+**Term rarity**
 
-Rare matching terms carry more weight.
+$\operatorname{IDF}(t)$ gives more weight to terms that appear in fewer functions.
+
+**Term frequency**
+
+$\operatorname{tf}(t,d_f)$ counts matches in the function text. $k_1$ controls how quickly the benefit of repetition levels off.
+
+**Length normalization**
+
+$b$ controls how much BM25 adjusts for the function’s token count $|d_f|$ relative to the average $\operatorname{avgdl}$.
+
+A term that never appears in the function contributes **zero**, even if it describes the same behavior.
 
 **Speaker notes**
 
-BM25 is our lexical baseline. An identifier or exception can point to a useful function when it occurs in only a few candidates. Tokenization matters. For example, splitting a Python name at underscores lets a query match one part of the name.
+We treat the issue as a query and each function’s text as a document. For each distinct query token, multiply its inverse document frequency by the fraction on the right. If the token never occurs in the function, the numerator is zero.
 
-BM25 also adjusts for document length and gives repeated terms diminishing returns.
+Read the fraction in two steps. First, the term count appears in both the numerator and denominator, so each extra match has less effect. A smaller k₁ makes the contribution level off sooner. Second, compare the function’s token count with the average. At average length the ratio is one. Setting b to zero removes the length adjustment.
+
+We rank functions from highest score to lowest. Tokenization determines which words count as matches.
 
 **Transition** — Can we compare the meaning of two descriptions even when their words differ?
 
@@ -582,33 +601,51 @@ The pretrained baseline receives no further training on these pairs.
 
 ---
 
-## Slide 23 — Fine-tuning CodeRankEmbed
+## Slide 23 — Fine-tuning CodeRankEmbed with InfoNCE
+
+*Slide 22 in the HTML deck.*
 
 **On screen**
 
-Training example from EasyDict #46
+**SweRank contrastive loss (Eq. 1)**
 
-Which function should score higher?
+$$
+\mathcal{L}_{CL} = -\log\left(
+\frac{\exp(h_i \cdot h_i^+)}
+{\sum_{h_k \in (H_B \cup H)} \exp(h_i \cdot h_k)}
+\right)
+$$
 
-`pop()` > `__setattr__()`
+The dot product scores how closely the issue vector $h_i$ matches the target function vector $h_i^+$.
 
-The patch changes pop().
+The denominator sums the weights of all batch candidates $h_k$, including targets $H$ and hard negatives $H_B$.
 
-Single-stage retrieval
+**EasyDict #46 with two candidates**
 
-One model embeds both inputs
+Sample dot products for the target `pop()` and one hard negative, `__setattr__()`
 
-The encoder represents the issue and each function separately. We sort all functions by their similarity to the issue.
+| `pop()` | `__setattr__()` | P(pop) | Loss |
+|---:|---:|---:|---:|
+| 1 | 1 | 50.0% | 0.69 |
+| 3 | 1 | 88.1% | 0.13 |
 
-We fine-tune only the embedding model. Its similarity scores determine the final ranking.
+For a score of 3 against 1, P(pop) = e³ / (e³ + e¹) ≈ 0.881. The loss is −log(0.881) ≈ **0.13**.
+
+A higher target probability means **lower loss**. We minimize the mean loss across the batch.
 
 **Speaker notes**
 
-The EasyDict issue describes a missing key. We want the encoder to score pop above another method in the same class. The contrastive loss compares the target with mined hard negatives and functions from other examples in the batch. At search time we can reuse the function vectors for a repository snapshot.
+The patch for EasyDict #46 changes `pop()`. In SweRank’s Equation 1, we exponentiate each dot product to get a positive weight. The fraction divides the target’s weight by the sum of all weights, including its own. When both scores equal 1, each function gets half the probability. The loss is −log(0.5), or 0.69.
+
+Now raise the dot product for `pop()` to 3 and keep the other score at 1. The target’s weight is now exp(2) times the other weight. Its probability rises to 88.1%, so its loss falls to 0.13. A higher score for the negative would increase the denominator and raise the loss.
+
+With our default settings, each of the 64 examples contributes one target and eight hard negatives. For each issue, we score 576 function entries, including its target, 63 other targets and 512 mined negatives. Only `__setattr__()` passes the EasyDict filter, so this pair illustrates the math but would drop out of training with eight negatives.
+
+We fine-tune only the encoder. At search time we rank all eligible functions by cosine similarity, without a reranker.
 
 **Transition** — How did we test whether fine-tuning helped?
 
-**Evidence** — Final report §3.4
+**Evidence** — [SweRank §4.1, Equation 1](https://openreview.net/pdf/77e9c362444de0bfb28202e5dd535d368f8cb235.pdf#page=5) defines the retriever loss. The dot products in the example are illustrative. The project uses scaled cosine similarity through [CachedMultipleNegativesRankingLoss](https://github.com/UKPLab/sentence-transformers/blob/v3.4.1/sentence_transformers/losses/CachedMultipleNegativesRankingLoss.py). See the final report §3.4 and Table 5.1, and the SweRank files `script/training/run_train_embed.sh` and `src/train_embed.py`.
 
 ---
 
@@ -617,6 +654,8 @@ The EasyDict issue describes a missing key. We want the encoder to score pop abo
 ---
 
 ## Slide 24 — Training and benchmark setup
+
+*Slide 23 in the HTML deck.*
 
 **On screen**
 
@@ -653,6 +692,8 @@ We train on filtered SweRank pairs. We could not verify the exact settings for t
 
 ## Slide 25 — How does Acc@K score a multi-function fix?
 
+*Slide 24 in the HTML deck.*
+
 **On screen**
 
 Acc@K counts the share of eligible issues where the first K predictions contain as many targets as possible.
@@ -678,6 +719,8 @@ Each issue earns either zero or one. If a fix changes three functions, finding t
 ---
 
 ## Slide 26 — SWE-bench Lite results
+
+*Slide 25 in the HTML deck.*
 
 **On screen**
 
@@ -705,6 +748,8 @@ Compare the bottom two rows. The biggest gain at the three cutoffs shared by bot
 
 ## Slide 27 — LocBench V1 results
 
+*Slide 26 in the HTML deck.*
+
 **On screen**
 
 Acc@K by localization level
@@ -723,70 +768,19 @@ Function Acc@10 rose from 47.32% to 61.61% after fine-tuning, a gain of 14.29 pe
 
 The function cutoff of ten appears in both benchmarks. On LocBench, the fine-tuned model also gains 5.89 percentage points at file Acc@5 and 8.93 at module Acc@10. Across both benchmarks it leads all 13 comparisons. The aggregate results alone cannot tell us which training choices explain the gains.
 
-**Transition** — How do all five methods compare at function Acc@10?
+**Transition** — How does accuracy change as we add more hard negatives per training example?
 
 **Evidence** — Final report §5.3, Table 5.2
 
 ---
 
-## Slide 28 — Fine-tuned CodeRankEmbed led all 13 comparisons
+## Slide 28 — Hard negatives per training example
+
+*Slide 27 in the HTML deck.*
 
 **On screen**
 
-Function Acc@10 on the test splits
-
-| Method | SWE-bench Lite | LocBench V1 |
-| --- | ---: | ---: |
-| Fine-tuned CodeRankEmbed | 75.18% | 61.61% |
-| Pretrained CodeRankEmbed | 60.58% | 47.32% |
-| BM25 | 50.00% | 38.57% |
-| UniXcoder | 16.06% | 12.86% |
-| CodeBERT | 0.73% | 0.71% |
-
-The fine-tuned model beat BM25 by 25.18 percentage points on SWE and 23.04 points on LOC.
-
-**Speaker notes**
-
-The previous two tables cover seven comparisons on SWE-bench Lite and six on LocBench V1. Across all 13, pretrained CodeRankEmbed ranked second and BM25 outperformed both UniXcoder and CodeBERT. Here we compare the same cutoff on both benchmarks. On SWE, the fine-tuned model found enough target functions for about three in four issues, compared with one in two for BM25.
-
-**Transition** — How much did fine-tuning improve on the strongest baseline?
-
-**Evidence** — Final report §5.3, Table 5.2
-
----
-
-## Slide 29 — Fine-tuning helped most at the function level
-
-**On screen**
-
-CodeRankEmbed accuracy at shared cutoffs
-
-| Benchmark | Metric | Pretrained | Fine-tuned | Gain (pp) |
-| --- | --- | ---: | ---: | ---: |
-| SWE-bench Lite | File Acc@5 | 85.04% | 90.88% | +5.84 |
-|  | Module Acc@10 | 78.83% | 85.40% | +6.57 |
-|  | Function Acc@10 | 60.58% | 75.18% | +14.60 |
-| LocBench V1 | File Acc@5 | 74.82% | 80.71% | +5.89 |
-|  | Module Acc@10 | 63.93% | 72.86% | +8.93 |
-|  | Function Acc@10 | 47.32% | 61.61% | +14.29 |
-
-Function Acc@10 rose by more than 14 percentage points on both benchmarks.
-
-**Speaker notes**
-
-Each gain is the fine-tuned score minus the pretrained score in percentage points. On SWE, the gain at function Acc@10 was more than twice the gain at module Acc@10. Several methods can belong to one class, so finding the right class can still leave a developer with several functions to inspect.
-
-**Transition** — Which training choices might explain these gains?
-
-**Evidence** — Final report §5.4, Table 5.3
-
----
-
-## Slide 30 — Hard negatives per training example
-
-**On screen**
-
-SWE-bench Lite Acc@K (run settings unverified)
+SWE-bench Lite Acc@K
 
 | Hard negatives | File @1 | File @3 | File @5 | Module @5 | Module @10 | Function @5 | Function @10 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -802,15 +796,17 @@ The comparison takes the first two, four or eight eligible negatives from the sa
 
 **Transition** — How does accuracy vary with the share of training tasks?
 
-**Evidence** — Final report §5.5.1, Table 5.4
+**Evidence** — Final report §5.4.1, Table 5.3
 
 ---
 
-## Slide 31 — Training set size and retrieval accuracy
+## Slide 29 — Training set size and retrieval accuracy
+
+*Slide 28 in the HTML deck.*
 
 **On screen**
 
-Acc@K with eight hard negatives per example (run settings unverified)
+Acc@K with eight hard negatives per example
 
 | Training tasks | SWE-bench Lite File @5 | SWE-bench Lite Module @10 | SWE-bench Lite Function @10 | LocBench V1 File @5 | LocBench V1 Module @10 | LocBench V1 Function @10 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -822,19 +818,23 @@ From half to all training tasks, function Acc@10 rose by 14.30 points on SWE and
 
 **Speaker notes**
 
-With half the tasks, function Acc@10 was 60.88% on SWE and 47.47% on LOC. Moving to 75% added 10.65 and 10.57 percentage points, respectively. The last quarter added 3.65 and 3.57 points. The protocol uses nested subsets with seed 42, keeps each task’s pairs together and fixes the number of optimizer steps and batch size. The run settings remain unverified.
+With half the tasks, function Acc@10 was 60.88% on SWE and 47.47% on LOC. Moving to 75% added 10.65 and 10.57 percentage points, respectively. The last quarter added 3.65 and 3.57 points. The reported protocol keeps each task’s pairs together and fixes the number of optimizer steps. The current script samples individual pairs and defaults to two epochs. The run records do not establish which procedure produced these scores.
 
 **Transition** — The benchmarks use issue descriptions. In the live demo, we use the pull request title and description to search the code before the fix.
 
-**Evidence** — Final report §5.5.2, Table 5.5
+**Evidence** — Final report §5.4.2, Table 5.4
 
 ---
 
-## Slide 32 — Live Demonstration
+## Slide 30 — Live Demonstration
+
+*Slide 29 in the HTML deck.*
 
 ---
 
-## Slide 33 — Thank You
+## Slide 31 — Thank You
+
+*Slide 30 in the HTML deck.*
 
 **Speaker notes**
 

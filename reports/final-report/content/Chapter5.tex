@@ -1,20 +1,18 @@
 \chapter{Experiments and Evaluation}
 \label{ch:evaluation}
 
-We compare five retrieval methods on their ability to locate the files, modules and functions changed by a historical fix.
-
 \section{Experimental Setup}
 \label{sec:eval-protocol}
 
 \subsection{Benchmarks and retrieval methods}
 
-We use the test splits of SWE-bench Lite (SWE) and LocBench V1 (LOC). For each issue, the query is its description and the targets come from the fix. Chapter~\ref{ch:demo} uses pull request text instead.
+We evaluate on the test splits of SWE-bench Lite (SWE) and LocBench V1 (LOC). Each query is an issue description. The patch identifies the target files, modules and functions.
 
-We use BM25, CodeBERT, UniXcoder and pretrained CodeRankEmbed as baselines. We fine-tune only the CodeRankEmbed embedding model. This bi-encoder embeds each issue and candidate function separately, then ranks functions by the dot product of the two embeddings.
+We compare the five methods in Table~\ref{tab:methods-comparison}. We fine-tune only CodeRankEmbed on the localization pairs. The dense benchmark retriever uses dot products. The demonstration first normalizes the vectors, giving cosine similarity (Equation~\ref{eq:methods-cosine}).
 
 \subsection{Training configuration}
 
-Each filtered \href{https://huggingface.co/datasets/donggcao18/swe-rank}{SweRank} example pairs an issue with a modified function. Training contrasts this function with mined hard negatives and other examples in the batch. Table~\ref{tab:eval-training} lists the defaults. We could not verify the exact settings used for the reported scores.
+We train on filtered \href{https://huggingface.co/datasets/donggcao18/swe-rank}{SweRank} pairs. The \href{https://github.com/UKPLab/sentence-transformers/blob/v3.4.1/sentence_transformers/losses/CachedMultipleNegativesRankingLoss.py}{cached multiple negatives ranking loss} uses the softmax in Equation~\ref{eq:methods-infonce} with scaled cosine scores. Table~\ref{tab:eval-training} lists the training script's defaults. The exact settings for individual runs remain unknown.
 
 \begin{table}[H]
 \centering
@@ -25,7 +23,8 @@ Each filtered \href{https://huggingface.co/datasets/donggcao18/swe-rank}{SweRank
 \toprule
 Hyperparameter & Value \\
 \midrule
-Objective & Multiple negatives ranking loss (scale 20) \\
+Objective & InfoNCE (multiple negatives ranking loss) \\
+Cosine similarity scale & 20 \\
 Hard negatives per example & 8 \\
 Batch size & 64 \\
 Maximum sequence length & 1,000 tokens \\
@@ -37,25 +36,27 @@ Random seed & 42 \\
 \end{tabular}
 \end{table}
 
+With $N=64$ and $M=8$, each issue has $64(1+8)=576$ candidate entries in the loss. These include its target, 63 other targets and 512 mined negatives.
+
 \clearpage
 \section{Evaluation Protocol and Metric}
 \label{sec:eval-metrics}
 
 Files and modules enter their rankings in order of first appearance in the function list. A module is a class or a standalone function within a file. Two methods of one class therefore contribute only one module entry.
 
-At each level, let $Q$ contain the issues with at least one target, $P_q$ the distinct targets for issue $q$, and $T_q(K)$ the set of the first $K$ predictions. An issue succeeds when the predictions contain as many correct entries as the cutoff and target count allow.
+At each level, let $Q$ contain the issues with at least one target, $P_q$ the distinct targets for issue $q$, and $T_q(K)$ the set of the first $K$ predictions. An issue succeeds if the top $K$ contains all targets or, when there are more than $K$ targets, every prediction is correct.
 \begin{equation}
 \mathrm{Acc}@K =
 \frac{1}{|Q|}\sum_{q\in Q}
 \mathbf{1}\!\left[|T_q(K)\cap P_q|=\min(K,|P_q|)\right].
 \label{eq:eval-accuracy}
 \end{equation}
-Missing predictions count as failures. For an issue with three target functions, Acc@5 requires all three to appear in the first five positions. For an issue with seven targets, all five predictions must be correct. Each eligible issue contributes one binary outcome, so finding two of three targets earns no partial credit.
+An issue with no predictions counts as a failure. For an issue with three target functions, Acc@5 requires all three to appear in the first five positions. For an issue with seven targets, all five predictions must be correct. Each eligible issue contributes one binary outcome, so finding two of three targets earns no partial credit.
 
 \section{Main Results}
 \label{sec:eval-comparison}
 
-Table~\ref{tab:eval-main-results} reports the cutoffs used by each benchmark. The fine-tuned encoder leads all 13 comparisons, with pretrained CodeRankEmbed second in every column.
+Table~\ref{tab:eval-main-results} shows the same ordering at all 13 cutoffs. Fine-tuned CodeRankEmbed leads, followed by pretrained CodeRankEmbed, BM25, UniXcoder and CodeBERT.
 
 \begin{table}[H]
 \centering
@@ -93,45 +94,18 @@ Fine-tuned encoder & \textbf{0.8071} & \textbf{0.8571} & \textbf{0.7286} & \text
 \end{tabular*}
 \end{table}
 
-Pretrained CodeRankEmbed leads the four baselines at every cutoff. BM25 ranks above CodeBERT and UniXcoder in all 13 comparisons.
+Among the three shared cutoffs, function Acc@10 improved most after fine-tuning. It rose from 60.58\% to 75.18\% on SWE and from 47.32\% to 61.61\% on LOC, gains of 14.60 and 14.29 percentage points. Module Acc@10 gained 6.57 and 8.93 points, and file Acc@5 gained 5.84 and 5.89 points, respectively.
 
 \clearpage
-\section{Gains from Fine-Tuning}
-\label{sec:eval-gains}
 
-Table~\ref{tab:eval-gains} compares the two versions of CodeRankEmbed at the cutoffs shared by SWE and LOC. Each gain is the fine-tuned score minus the pretrained score, expressed in percentage points.
-
-\begin{table}[H]
-\centering
-\caption{Change in Acc@$K$ after fine-tuning CodeRankEmbed.}
-\label{tab:eval-gains}
-\small
-\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrr@{}}
-\toprule
-Benchmark & Metric & Pretrained & Fine-tuned & Gain (points) \\
-\midrule
-SWE & File Acc@5 & 85.04\% & 90.88\% & +5.84 \\
-& Module Acc@10 & 78.83\% & 85.40\% & +6.57 \\
-& Function Acc@10 & 60.58\% & 75.18\% & \textbf{+14.60} \\
-\midrule
-LOC & File Acc@5 & 74.82\% & 80.71\% & +5.89 \\
-& Module Acc@10 & 63.93\% & 72.86\% & +8.93 \\
-& Function Acc@10 & 47.32\% & 61.61\% & \textbf{+14.29} \\
-\bottomrule
-\end{tabular*}
-\end{table}
-
-Function Acc@10 showed the largest gain on both benchmarks. On SWE, the proportion of issues meeting the top-ten criterion rose from 60.58\% to 75.18\%. On LOC, it rose from 47.32\% to 61.61\%. For an issue with three target functions, meeting this criterion requires finding all three in the first ten results.
-
-\clearpage
 \section{Ablation Studies}
 \label{sec:eval-ablations}
 
-The reference configuration uses eight hard negatives per example and all filtered training tasks. Its scores match Table~\ref{tab:eval-main-results}. We compare the reported scores below. The available records do not confirm which alternative configurations have independent training runs.
+The reference scores in Tables~\ref{tab:eval-negatives} and~\ref{tab:eval-size} match those of the fine-tuned encoder in Table~\ref{tab:eval-main-results}. The available records do not establish whether each alternative has its own training run.
 
 \subsection{Hard negatives per training example}
 
-The SWE comparison takes the first two, four or eight eligible negatives from the same ranked pool. It holds the training examples, in-batch negatives, other training settings and evaluation issues fixed.
+The SWE comparison takes the first two, four or eight eligible negatives from the same ranked pool. With 64 pairs per batch, these choices give each query 192, 320 or 576 candidate entries in the denominator of Equation~\ref{eq:methods-infonce}. The number of other positive targets stays at 63.
 
 \begin{table}[H]
 \centering
@@ -156,7 +130,7 @@ Function Acc@10 rose from 69.53\% with two negatives to 73.72\% with four and 75
 
 \subsection{Training dataset size}
 
-The comparison uses seed 42 to sample nested subsets of filtered tasks. All pairs for a task stay together. Each configuration uses eight hard negatives per example, the same batch size and optimizer step count, and the same test issues.
+The reported protocol uses eight hard negatives per example and nested subsets of training tasks (seed 42). It keeps each task intact and fixes the batch size, optimizer step count and test issues. The current training script samples individual pairs and defaults to a fixed number of epochs. Reproducing the task subsets requires grouping pairs by task and fixing the step count explicitly.
 
 \begin{table}[H]
 \centering
@@ -177,4 +151,4 @@ Tasks & File @5 & Module @10 & Function @10 & File @5 & Module @10 & Function @1
 \end{tabular*}
 \end{table}
 
-From 50\% to 75\% of tasks, function Acc@10 rose by 10.65 percentage points on SWE and 10.57 points on LOC. The final quarter added 3.65 and 3.57 points, respectively. The full training set had the highest scores across all six comparisons.
+From half to all training tasks, function Acc@10 rose by 14.30 percentage points on SWE and 14.14 points on LOC. Most of the gain came between 50\% and 75\% of tasks (10.65 and 10.57 points). The final quarter added 3.65 and 3.57 points, respectively.

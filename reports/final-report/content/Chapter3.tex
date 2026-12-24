@@ -4,16 +4,14 @@
 \section{Retrieval Framework}
 \label{sec:methods-framework}
 
-We formulate issue localization as retrieval of existing functions from a fixed repository revision. Let $q$ denote an issue-text query, $R$ the repository snapshot before the associated fix, and $\mathcal{F}(R)$ the functions extracted from that snapshot. A scoring function $s_\theta(q,f)$ assigns a real value to each candidate $f\in\mathcal{F}(R)$; candidates are returned in descending score order. The parameter symbol $\theta$ covers a learned encoder when applicable, but the same ranking interface also admits a lexical score. A function representation may include its path or identifier as well as its source text. Restricting retrieval to the pre-fix snapshot makes the task a search over code that was available before the change.
+Given issue $q$ and the repository before the fix $R$, each method scores every function $f\in\mathcal{F}(R)$ and ranks them by decreasing $s(q,f)$. A function created by the fix cannot appear in this ranking.
 
-For a historical task, the associated patch supplies supervision through $y(q,f)\in\{0,1\}$: a positive denotes an existing function mapped to the fix, while zero denotes a candidate not mapped to it. This label is an operational proxy, not a complete judgment of semantic relevance: a fix can touch several functions, and an unchanged function may still help explain the issue. New functions absent from $R$ cannot be returned by this candidate set. Multiple query--function rows may belong to the same task, so a task should not be confused with a single positive pair.
-
-At prediction time the inputs are the query, the selected snapshot, and its extracted function representations; the future patch and patch-derived labels are unavailable to the scorer. Historical patches are used separately to create examples and assess retrieval. This separation also matters for evaluation: selecting examples according to their observed positive ranks is a data preparation rule, not evidence that a model improves on unseen repositories. The research objective describes issue-text queries, whereas the current application uses a pull request (PR) title and description. These texts can differ in content and timing, so application behavior cannot automatically be treated as issue-only performance; the exact query provenance for each evaluation must be recorded.
+The patch supplies labels for training and evaluation. We set $y(q,f)=1$ if the patch changes $f$ and $0$ otherwise. One issue can have several positives. An unchanged function may still help explain the bug. At prediction time the ranker never sees the patch.
 
 \section{BM25 Lexical Retrieval}
 \label{sec:methods-bm25}
 
-BM25 provides a lexical reference for ranking functions using shared terms between the query and each function document. For a tokenized query $q$ and document $d_f$ representing function $f$, a standard form is
+The \href{https://nlp.stanford.edu/IR-book/html/htmledition/okapi-bm25-a-non-binary-model-1.html}{standard BM25 score} treats function text $d_f$ as a document and sums the contributions of distinct tokens $t$ in the issue description $q$.
 \begin{equation}
 \label{eq:methods-bm25}
  s_{\mathrm{BM25}}(q,f)=\sum_{t\in \operatorname{uniq}(q)}
@@ -21,38 +19,59 @@ BM25 provides a lexical reference for ranking functions using shared terms betwe
  \frac{\operatorname{tf}(t,d_f)(k_1+1)}
  {\operatorname{tf}(t,d_f)+k_1\left(1-b+b\frac{|d_f|}{\operatorname{avgdl}}\right)} .
 \end{equation}
-Here $\operatorname{tf}(t,d_f)$ is the frequency of token $t$ in $d_f$, $|d_f|$ is document length in tokens, and $\operatorname{avgdl}$ is mean document length over the indexed candidates. The inverse document frequency $\operatorname{IDF}(t)$ weights terms by their prevalence in that candidate collection; $k_1$ controls term-frequency saturation and $b$ controls length normalization. The precise IDF variant and treatment of repeated query terms must be stated for an executable baseline.
+\textbf{Term rarity.} Inverse document frequency $\operatorname{IDF}(t)$ gives more weight to tokens that occur in fewer candidate functions.
 
-Lexical matching is a useful comparison because issue reports can name paths, exceptions, APIs, or identifiers appearing in the source. Its score depends on how those strings are represented: splitting snake case or camel case, retaining punctuation and case, and including paths or comments can change overlap and document length. Conversely, an issue may describe a symptom using different words from the implementation. These are motivations for comparison, not measured advantages in this dataset.
+\textbf{Term frequency.} The count $\operatorname{tf}(t,d_f)$ of token $t$ in $d_f$ appears in both the numerator and denominator. A missing token contributes zero. Repeated matches have diminishing influence, and a smaller positive $k_1$ makes the fraction level off sooner.
 
-Chapter~\ref{ch:evaluation} reports BM25 scores for SWE and LOC. The exact implementation, tokenization and parameter settings for these runs remain undocumented. Reproducing the comparison requires these settings and confirmation that all methods used the same queries and candidate pools.
+\textbf{Length normalization.} The ratio $|d_f|/\operatorname{avgdl}$ compares the function's token count with the mean across candidates. With $b>0$, a longer function needs more matches for the same frequency weight. Setting $b=0$ removes this adjustment.
 
+Tokenization determines whether a query matches part of a compound identifier. The benchmark records do not specify the tokenizer, IDF variant or values of $k_1$ and $b$.
+
+\clearpage
 \section{Pretrained Code Embeddings}
 \label{sec:methods-embeddings}
 
-A bi-encoder maps query and function text independently into a shared vector space, allowing function vectors to be computed once for a snapshot and reused across queries. Let $e_q(q)$ and $e_f(f)$ denote the two encoded representations; they may share model parameters while receiving different input formats. Their cosine similarity defines the dense score:
+A bi-encoder maps issue text and function code to vectors $e_q(q)$ and $e_f(f)$ in a shared space. We can encode the functions once per repository snapshot and reuse their vectors for every query. The application ranks by cosine similarity.
 \begin{equation}
 \label{eq:methods-cosine}
  s_\theta(q,f)=\frac{e_q(q)^\top e_f(f)}{\lVert e_q(q)\rVert_2\,\lVert e_f(f)\rVert_2}.
 \end{equation}
-This representation can compare text beyond exact token overlap, although it does not guarantee that relevant functions will rank highly.
+For unit vectors this score equals the dot product. Without normalization, vector lengths can also affect the ranking. Unlike BM25, the encoder can assign a high score to a function that shares no tokens with the issue.
 
-The application implements this scoring pattern with the shared dense-retrieval inference wrapper. Its default checkpoint is \texttt{donggcao18/swerankembed-small-neg8}, configurable through \texttt{RANKER\_MODEL}; the application describes it as a fine-tune of CodeRankEmbed. The query is the stripped PR title and description joined by a newline, prefixed with \texttt{Represent this query for searching relevant code:}. Function input is the pipeline's \texttt{model\_text}, consisting of an identifier line and code. The same loaded SentenceTransformer encodes both inputs, with normalized embeddings; their dot product therefore gives cosine similarity. The application sorts scores in descending order and returns the requested top candidates, normally ten.
+The application uses \path{donggcao18/swerankembed-small-neg8} by default. The same encoder processes the query and each function separately. The query includes a retrieval instruction, and the function input contains an identifier and source code. The application normalizes both vectors before taking their dot product.
 
-The wrapper defaults to batches of 28 and sets the SentenceTransformer maximum sequence length to 1,024 tokens. It selects CUDA when available and otherwise CPU; on CUDA its default requests half precision. The wrapper delegates tokenization, truncation at the configured limit, and pooling to the loaded SentenceTransformer and checkpoint configuration: it does not specify a pooling algorithm in this code. Function embeddings can be cached for a repository and commit; caching changes computation reuse, not the scoring definition.
+The benchmarks use issue descriptions. The demonstration in Chapter~\ref{ch:demo} uses a pull request title and description, which may reveal details of the fix. A successful demonstration therefore does not measure retrieval accuracy on issue text alone.
 
-The current mining code defaults to \path{cornstack/CodeRankEmbed}. Earlier artifacts identify CodeBERT as the mining model, so the checkpoint used to create the historical negative pools remains uncertain. The model fine-tuned for the localization experiments is CodeRankEmbed.
+The inference wrapper encodes up to 28 inputs at a time and limits each input to 1,024 tokens. It uses half precision on CUDA by default and falls back to the CPU when necessary. These inference settings serve a different purpose from the training batch size in Chapter~\ref{ch:evaluation}, which determines how many functions compete in the loss.
 
 \section{Fine-Tuning the Embedding Model}
 \label{sec:methods-finetuning}
 
-We fine-tuned CodeRankEmbed to bring an issue description closer to the functions modified by its fix in the shared embedding space. The same model encodes the issue and the code separately. Fine-tuning changes these representations while preserving the similarity scoring rule in Equation~\ref{eq:methods-cosine}.
+We fine-tune CodeRankEmbed to give the function changed by a fix a higher score than competing functions. The encoder architecture stays the same.
 
 \paragraph{Selecting training examples.}
-For each positive function, Step~6 scores it alongside other functions from the same repository snapshot. A candidate's zero-based rank counts the candidates with strictly higher scores, so ties share a rank. Step~7 retains a pair when its positive has rank 0--10 and at least one negative has rank 3--25, inclusive. Only negatives in that interval remain eligible. These cutoffs determine the training examples. At inference, all eligible functions in the snapshot compete for a place in the results.
+Step~6 ranks each positive function alongside candidates from its repository. A zero-based rank counts strictly higher scores, so ties share a rank. Step~7 keeps a pair if the positive ranks 0--10 and at least one unchanged function ranks 3--25, inclusive. Only negatives in that interval remain eligible. A training configuration that requires $M$ distinct hard negatives drops rows with fewer than $M$ usable negatives.
 
-\paragraph{Contrastive training.}
-Each training example contains an issue, a positive function and mined hard negatives. The multiple negatives ranking loss also uses functions from other examples in the batch as alternatives. It encourages the model to assign the positive a higher similarity to the query than competing functions. For example, the pin-mode issue in Table~\ref{tab:data-example} requires distinguishing the setter from a getter that shares many of its identifiers. An unchanged function may still aid diagnosis, so these training labels reflect the historical edit rather than every useful location.
+The current mining code defaults to \path{cornstack/CodeRankEmbed}. Earlier records name CodeBERT, so the historical mining checkpoint remains uncertain. In both cases the ranks select training pairs. At inference, the model searches all eligible functions in the snapshot.
+
+\clearpage
+\paragraph{InfoNCE contrastive loss.}
+Consider a batch of $N$ issue--function pairs. Let $h_i$ encode issue $i$ and $h_i^+$ encode its paired function. The set $H$ contains all $N$ positive function vectors. Each example also contributes $M$ mined hard negatives to $H_B$. For one pair, \href{https://openreview.net/pdf/77e9c362444de0bfb28202e5dd535d368f8cb235.pdf\#page=5}{SweRank (Section~4.1, Equation~1)} defines the loss as
+\begin{equation}
+\label{eq:methods-infonce}
+\mathcal{L}_{CL} =
+-\log\left(
+\frac{\exp(h_i\cdot h_i^+)}
+{\displaystyle\sum_{h_k\in(H_B\cup H)}\exp(h_i\cdot h_k)}
+\right).
+\end{equation}
+
+The dot product $h_i\cdot h_k$ scores the match between issue $i$ and candidate function $k$. Exponentiating this score gives a positive weight. The numerator uses the target's weight. The denominator includes that same weight, the other $N-1$ targets and all $NM$ hard negatives.
+
+The fraction is the softmax probability of selecting the target from $N(M+1)$ entries. Raising a competitor's score increases the denominator and the loss. Training minimizes the mean loss over the $N$ pairs.
+
+\paragraph{A two-function example.}
+Consider the setter and getter in Table~\ref{tab:data-example}. Suppose both have a dot product of 1 with the issue. The setter then receives probability $1/2$ and the loss is $-\log(1/2)\approx0.69$. If the setter's score rises to 3 and the getter's stays at 1, the probability becomes $e^3/(e^3+e^1)\approx0.881$ and the loss falls to $0.13$. These illustrative scores isolate one comparison within the larger batch.
 
 \paragraph{Single-stage retrieval.}
 For a new query, the model scores each candidate by embedding similarity. Sorting these scores directly produces the final function ranking. The file and module rankings in Chapter~\ref{ch:evaluation} follow the first occurrence of each file or module in that list. All three levels therefore use the same function scores.
@@ -64,7 +83,7 @@ Table~\ref{tab:methods-comparison} groups the five evaluated methods by how they
 \caption{Retrieval methods evaluated on SWE-bench Lite and LocBench V1.}
 \label{tab:methods-comparison}
 \small
-\begin{tabularx}{\linewidth}{@{}p{0.23\linewidth}p{0.31\linewidth}X@{}}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.23\linewidth}>{\raggedright\arraybackslash}p{0.31\linewidth}>{\raggedright\arraybackslash}X@{}}
 \toprule
 Approach & Models & Basis for ranking \\
 \midrule
