@@ -490,6 +490,20 @@ mark{color:#005d54;background:#bee9db;border-bottom:5px solid var(--teal);paddin
 .prep .rail .ok{color:white;background:var(--teal)}
 .prep .rail small{display:block;font:21px 'Segoe UI';margin-top:3px}
 .prep .bounds p{font-size:25px;color:#435e70;margin-top:12px}
+</style><style>
+.task8{justify-content:center;gap:31px;font:31px/1.36 "Segoe UI",sans-serif;color:#38556a}
+.task8 code{font:bold 29px Consolas,monospace;color:var(--teal)}
+.id8 b{color:var(--navy);font-size:38px;margin-right:24px}
+.id8 code{float:right;color:#456078;font-size:26px;margin-top:11px}
+.grid8{display:grid;grid-template-columns:23% 34% 43%;align-items:stretch}
+.grid8>*{padding:42px 22px;border-bottom:2px solid #cedcdf;display:flex;flex-direction:column;justify-content:center}
+.grid8>div:not(.head8){display:block}
+.grid8>strong,.grid8 strong{display:block;color:var(--navy);font-size:34px}
+.grid8>*:nth-child(n+7):nth-child(-n+9),.grid8>*:nth-child(n+13){background:#f4f9f9}
+.grid8 .head8,.out8 span{font:bold 25px Consolas,monospace;text-transform:uppercase;letter-spacing:1px;color:white;background:var(--navy);padding:15px 22px}
+.out8{display:flex;align-items:center;background:var(--tint);color:var(--navy);font-weight:700;padding:24px;gap:30px}
+.out8 span{color:var(--teal);background:none;padding:0}
+.out8 small{margin-left:auto;max-width:680px;font:29px/1.25 "Segoe UI",sans-serif;border-left:2px solid #9abdb7;padding-left:32px}
 </style><body><div class="deck-viewport"><div class="deck-stage"><section class="slide title-slide">
 <div class="title-rule"></div>
 <main class="title-main">
@@ -754,11 +768,20 @@ On the right is our running example, EasyDict PR #47, which passes all four gate
 Across all repositories, the collector inspects up to 3,000 most recently created closed PRs per repo to bound API cost — which leaves out older history on very active projects — and keyword matching or skipped errors (deleted issues, unavailable diffs) can drop genuine fixes. Overall, 396,124 of 3,779,509 PRs (10.5%) survive as candidate tasks. That ratio reflects all four gates together; it does not isolate which gate removed the most records.
 
 Transition — Next we inspect what goes into a single task record using a separate consolidated Step 4 export (260,639 tasks, test patches removed), while downstream mining reads these per-repo files directly.</template></section>
-<section class="slide"><header><span>Data Collection and EDA</span></header><h1>From a GitHub task to a training example</h1><main class="prep" style="justify-content:center"><div class="pr7-grid" style="height:634px"><div class="rules"><div class="tag">Three inputs from one task</div><div class="gates"><div class="gate"><div class="gate-num">1</div><div><strong>Problem statement</strong><span>The issue title and body form the query.</span></div></div><div class="gate"><div class="gate-num">2</div><div><strong>Base commit</strong><span>The PR’s base SHA identifies the pre-fix code.</span></div></div><div class="gate"><div class="gate-num">3</div><div><strong>Implementation patch</strong><span>The Git diff tells us which lines changed.</span></div></div></div></div><div class="pr-card"><div class="pr-top"><span class="pr-repo">makinacorpus / <b>easydict</b></span><span class="pr-merged">PR #47 · Merged</span></div><div class="bodyrows"><div class="field"><span class="chip">1</span><div><code>problem_statement</code><br>“pop(k, d) fails when key (k) doesn’t exist”</div></div><div class="field"><span class="chip">2</span><div><code>base_commit</code><br><code>dd58934</code> · Code before PR #47</div></div><div class="field"><span class="chip">3</span><div><code>patch</code><br>Check whether the key exists before deletion</div></div></div><div class="pr-foot"><span>Issue #46</span><span>Task ID &nbsp; <code>makinacorpus__easydict-47</code></span></div></div></div></main><footer><span>Task inputs</span><b>08 / 32</b></footer><template>My teammate showed how we collected 396,124 candidate tasks. For each task, we need three things. In EasyDict, the user describes a missing key. The pull request gives us the base commit, which lets us reconstruct the project before the fix. The patch records the accepted changes. We use it to identify targets, never as input to the search. The issue body itself can still contain clues.
+<section class="slide"><header><span>Data Collection and EDA</span></header><h1>How does a task become training data?</h1>
+<main class="task8">
+<div class="id8"><b>One task</b> links a reported issue to the merged pull request that resolved it.</div>
+<div class="grid8">
+<div class="head8">Task field</div><div class="head8">What it contains</div><div class="head8">How we use it</div>
 
-Across the candidate tasks the median issue had 126 words, while the median hint had zero. We keep earlier comments separate from the query.
+<code>problem_statement</code><div>The issue title and body</div><div>Use the text as the search query.</div>
+<code>base_commit</code><div>The commit ID before the fix</div><div>Extract eligible functions from that snapshot.</div>
+<code>patch</code><div>The code changes in the merged fix</div><div>Identify which functions changed.</div>
+</div>
+<div class="out8"><span>Positive pair</span>Issue text &nbsp; + &nbsp; one changed function<small>Other eligible, unchanged functions become negative candidates.</small></div>
+</main><footer><span>Task inputs</span><b>08 / 32</b></footer><template>Each task links a reported problem to an accepted fix. The issue text gives us a query, and the base commit tells us which version of the code to search. We use the patch to label the changed functions. The model does not see the patch during search. Each eligible changed function gives us a separate positive pair for this task.
 
-Transition — The patch shows only a few lines. Where do all the other candidate functions come from?</template></section>
+Transition — How do we find the functions available before the fix?</template></section>
 <section class="slide"><header><span>Data Collection and EDA</span></header><h1>How do we find the functions available before the fix?</h1><main class="prep" style="justify-content:center"><div class="pr7-grid" style="height:634px"><div class="rules"><div class="tag">Build the candidate pool</div><div class="gates"><div class="gate"><div class="gate-num">1</div><div><strong>Restore the original code</strong><span>Check out the base commit for this task.</span></div></div><div class="gate"><div class="gate-num">2</div><div><strong>Filter the files</strong><span>Keep parseable Python files. Skip test paths and files over 1 MiB.</span></div></div><div class="gate"><div class="gate-num">3</div><div><strong>Parse the Python syntax</strong><span>An abstract syntax tree (AST) gives function names and line ranges.</span></div></div></div></div><div class="pr-card"><div class="pr-top"><span class="pr-repo"><b>easydict/__init__.py</b></span><span class="pill">dd58934</span></div><div class="sample"><div class="tag">Original code · Excerpt</div><div class="snippet"><div><i>158</i>def pop(self, k, d=None):</div><div class="hl"><i>159</i>    delattr(self, k)</div><div><i>160</i>    return super(EasyDict, self).pop(k, d)</div></div></div><div class="mapbox"><div><small>Class</small><b>EasyDict</b></div><span>→</span><div><small>Method</small><b>pop()</b></div><span>→</span><div><small>Lines</small><b>158–160</b></div></div><div class="pr-foot"><span>AST output</span><span>File path · Method · Start and end lines</span></div></div></div></main><footer><span>Function extraction</span><b>09 / 32</b></footer><template>We start from each repository’s task file. A Git diff shows edits, but we also need the unchanged functions. We check out the PR base and parse eligible Python source with ast.parse. The AST gives us the enclosing class, method and boundaries. For this example the original method starts at line 158 and ends at 160. We recover these numbers from the saved patch’s original line coordinates. The path filter is a heuristic, with a special case for pytest. The extractor can miss asynchronous definitions and files it cannot parse.
 
 Transition — Now we can connect a line in the patch to a method in the original code.</template></section>
