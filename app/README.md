@@ -57,7 +57,7 @@ cd app/backend
 | `backend/app/ranker.py` | Ranks functions with CodeRankEmbed, loaded through step 6's own model class |
 | `backend/app/parser.py` | Gets the candidate functions using the pipeline's own helpers (`src/process/helpers`) |
 | `backend/app/models.py` | **The API contract**: exact request and response fields |
-| `frontend/src/api.js` | The only place the page talks to the backend |
+| `frontend/src/utils/api.js` | The only place the page talks to the backend |
 | `frontend/src/App.jsx` | Page layout and loading/error states |
 | `frontend/src/components/` | Form, PR summary, function list, one function row |
 

@@ -2,7 +2,7 @@
 
 Given a GitHub issue, which Python functions should a developer inspect first? This project ranks functions from the repository **before the fix**. We use merged pull requests to identify functions that changed, then fine-tune CodeRankEmbed with an InfoNCE loss to distinguish those functions from similar ones that were left unchanged.
 
-The [project report](reports/final-report/Report.pdf) compares retrieval methods on SWE-bench Lite and LocBench V1 at the file, module, and function levels. The [Code Locator demo](app/README.md) shows how to try the [fine-tuned model](https://huggingface.co/donggcao18/swerankembed-small-neg8) on a pull request.
+The [project report](material/report/final-report/Report.pdf) compares retrieval methods on SWE-bench Lite and LocBench V1 at the file, module, and function levels. The [Code Locator demo](app/README.md) shows how to try the [fine-tuned model](https://huggingface.co/donggcao18/swerankembed-small-neg8) on a pull request.
 
 ## Choose your training data
 

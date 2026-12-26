@@ -56,10 +56,7 @@ from .metrics import (
     summarize_distribution,
 )
 
-_COLAB_DRIVE_DATA_DIRS = (
-    "/content/drive/MyDrive/Data Science/data",
-    "/content/MyDrive/MyDrive/Data Science/data",
-)
+_COLAB_DRIVE_DATA_DIRS = ()
 
 _REPO_SHARD_SUFFIXES = ("-pairs", "-mined", "-filtered", "-task-instances", "-prs")
 _PAIR_COLUMNS = [
